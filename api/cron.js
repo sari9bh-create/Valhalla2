@@ -1,8 +1,17 @@
 import { isRequestAuthorized } from "./_lib/auth.js";
 import { DEFAULT_CONFIG } from "./_lib/defaultConfig.js";
-import { dispatchMessageToChannels, sendDiscordEmbed } from "./_lib/discord.js";
-import { drawRandomHeartWinner, evaluateCronTick } from "./_lib/scheduler.js";
+import {
+  dispatchMessageToChannels,
+  resolveEffectiveCardImages,
+  sendDiscordEmbed
+} from "./_lib/discord.js";
+import {
+  drawRandomHeartWinner,
+  evaluateCronTick,
+  reorderSentMessages
+} from "./_lib/scheduler.js";
 import { getStorageMode, loadConfig, sanitizeConfigForClient, saveConfig } from "./_lib/storage.js";
+import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
 
 function sendJson(res, status, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
@@ -20,6 +29,22 @@ function pruneSentLog(sentLog) {
   return Object.fromEntries(entries.slice(0, 300));
 }
 
+async function resolveTrilingualForDispatch(msg) {
+  if (hasCompleteTranslations(msg)) {
+    return msg.translations;
+  }
+  try {
+    const tr = await translateTitleAndText({
+      title: msg.taskName,
+      text: msg.text,
+      sourceLang: msg.sourceLang
+    });
+    return tr.translations;
+  } catch {
+    return msg.translations || null;
+  }
+}
+
 export default async function handler(req, res) {
   try {
     const config = await loadConfig();
@@ -27,10 +52,10 @@ export default async function handler(req, res) {
 
     const cronSecret = process.env.CRON_SECRET;
     const authHeader = req.headers?.authorization || req.headers?.Authorization || "";
-    const isAdmin = Boolean(isRequestAuthorized(req, config));
+    const auth = isRequestAuthorized(req, config);
     const isCronSecretValid = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
 
-    if (cronSecret && !isAdmin && !isCronSecretValid) {
+    if (cronSecret && !auth && !isCronSecretValid) {
       return sendJson(res, 401, { ok: false, error: "غير مصرح بتشغيل المجدول." });
     }
 
@@ -41,23 +66,32 @@ export default async function handler(req, res) {
     const nextSentLog = { ...(config.sentLog || {}) };
     let nextHeart = { ...(config.allianceHeart || {}) };
 
-    // 1. Weekly Scheduled Messages
+    const sentWeeklyIds = new Set();
+    const sentGollionIds = new Set();
+
+    // 1. Weekly Scheduled Messages (Asia/Riyadh exact minute)
     for (const item of evaluation.dueWeekly) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
+      const translations = await resolveTrilingualForDispatch(msg);
+      const imgs = resolveEffectiveCardImages(msg, section);
+
       const resDispatch = await dispatchMessageToChannels(config, {
         sectionId: msg.channel,
         taskId: msg.id,
         title: section.title || section.name,
+        messageTitle: msg.taskName,
         text: msg.text,
-        color: section.color,
-        thumbnail: msg.thumbnail || section.thumbnail || "",
-        image: msg.image || section.image || "",
-        footerText: msg.taskName
+        translations,
+        color: msg.color ?? section.color,
+        thumbnail: imgs.thumbnail,
+        image: imgs.image,
+        footerText: "إدارة تنبيهات Valhalla"
       });
 
       if (resDispatch.ok || resDispatch.partialOk) {
         nextSentLog[dedupeKey] = now.toISOString();
+        sentWeeklyIds.add(msg.id);
         changed = true;
       }
 
@@ -71,23 +105,29 @@ export default async function handler(req, res) {
       });
     }
 
-    // 2. Gollion 48h Cycle Messages
+    // 2. Gollion 48h Cycle Messages (Asia/Riyadh exact cycleDay & time, no Minute Offset)
     for (const item of evaluation.dueGollion) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
+      const translations = await resolveTrilingualForDispatch(msg);
+      const imgs = resolveEffectiveCardImages(msg, section);
+
       const resDispatch = await dispatchMessageToChannels(config, {
         sectionId: msg.channel,
         taskId: msg.id,
         title: section.title || section.name,
+        messageTitle: msg.taskName,
         text: msg.text,
-        color: section.color,
-        thumbnail: msg.thumbnail || section.thumbnail || "",
-        image: msg.image || section.image || "",
-        footerText: msg.taskName
+        translations,
+        color: msg.color ?? section.color,
+        thumbnail: imgs.thumbnail,
+        image: imgs.image,
+        footerText: "إدارة تنبيهات Valhalla"
       });
 
       if (resDispatch.ok || resDispatch.partialOk) {
         nextSentLog[dedupeKey] = now.toISOString();
+        sentGollionIds.add(msg.id);
         changed = true;
       }
 
@@ -95,31 +135,58 @@ export default async function handler(req, res) {
         type: "gollion",
         id: msg.id,
         taskName: msg.taskName,
-        offset: msg.offset,
+        cycleDay: msg.cycleDay,
         ok: resDispatch.ok,
         error: resDispatch.error || null
       });
+    }
+
+    // Move sent messages to bottom of list and update nextSendAt for their next cycle
+    let nextWeeklyMessages = config.weeklyMessages || [];
+    if (sentWeeklyIds.size > 0) {
+      nextWeeklyMessages = reorderSentMessages(nextWeeklyMessages, sentWeeklyIds, config, now, false);
+    }
+
+    let nextGollionMessages = config.gollionMessages || [];
+    if (sentGollionIds.size > 0) {
+      nextGollionMessages = reorderSentMessages(nextGollionMessages, sentGollionIds, config, now, true);
     }
 
     // 3. Alliance Heart 48h Raffle & Empty Alert
     let heartResult = null;
     if (evaluation.heartAction) {
       const heartSection = config.sections?.heart || DEFAULT_CONFIG.sections.heart;
+      const heartImgs = resolveEffectiveCardImages(nextHeart, heartSection);
 
       if (evaluation.heartAction.type === "draw") {
         const { winner, remainingPool } = drawRandomHeartWinner(nextHeart.pool || []);
         if (winner) {
-          const template = nextHeart.winTemplate || DEFAULT_CONFIG.allianceHeart.winTemplate;
-          const rendered = template.replace(/\{name\}/g, winner);
+          const baseTr = nextHeart.translations || DEFAULT_CONFIG.allianceHeart.translations;
+          const renderedTranslations = {
+            ar: {
+              title: baseTr.ar?.title || heartSection.title,
+              text: String(baseTr.ar?.text || nextHeart.winTemplate || "").replace(/\{name\}/g, winner)
+            },
+            en: {
+              title: baseTr.en?.title || "❤️ Alliance Heart",
+              text: String(baseTr.en?.text || nextHeart.winTemplate || "").replace(/\{name\}/g, winner)
+            },
+            ru: {
+              title: baseTr.ru?.title || "❤️ Сердце альянса",
+              text: String(baseTr.ru?.text || nextHeart.winTemplate || "").replace(/\{name\}/g, winner)
+            }
+          };
 
           const resDispatch = await dispatchMessageToChannels(config, {
             sectionId: "heart",
             title: heartSection.title || heartSection.name,
-            text: rendered,
+            messageTitle: heartSection.title || heartSection.name,
+            text: renderedTranslations.ar.text,
+            translations: renderedTranslations,
             color: heartSection.color ?? 0xFF4D6D,
-            thumbnail: nextHeart.thumbnail || heartSection.thumbnail || "",
-            image: nextHeart.image || heartSection.image || "",
-            footerText: `قرعة قلب التحالف · دورة #${evaluation.heartAction.cycleIndex + 1}`
+            thumbnail: heartImgs.thumbnail,
+            image: heartImgs.image,
+            footerText: `إدارة تنبيهات Valhalla · دورة #${evaluation.heartAction.cycleIndex + 1}`
           });
 
           const winnerRecord = {
@@ -157,31 +224,47 @@ export default async function handler(req, res) {
       } else if (evaluation.heartAction.type === "empty_alert") {
         const alertChannelId = nextHeart.emptyAlertChannelId;
         const targetChannel = (config.channels || []).find((ch) => ch.id === alertChannelId && ch.enabled);
-        const alertText =
-          "⚠️ تنبيه إدارة قرعة «قلب التحالف»!\n" +
-          "قائمة الأسماء المتبقية للقرعة فارغة حالياً (0 أسماء).\n" +
-          "يرجى الدخول إلى لوحة التحكم وإضافة أسماء جديدة في قائمة قلب التحالف لاستمرار السحب التلقائي.";
+        const alertTranslations = {
+          ar: {
+            title: "⚠️ تنبيه قائمة «قلب التحالف»",
+            text: "قائمة الأسماء المتبقية للقرعة فارغة حالياً (0 أسماء).\nيرجى الدخول إلى لوحة التحكم وإضافة أسماء جديدة لاستمرار السحب التلقائي."
+          },
+          en: {
+            title: "⚠️ «Alliance Heart» Pool Alert",
+            text: "The remaining raffle names list is currently empty (0 names).\nPlease open the dashboard and add new names to continue automatic draws."
+          },
+          ru: {
+            title: "⚠️ Оповещение списка «Сердце альянса»",
+            text: "Список оставшихся имён для розыгрыша сейчас пуст (0 имён).\nПожалуйста, откройте панель управления и добавьте новые имена для продолжения автоматического розыгрыша."
+          }
+        };
 
         let resAlert;
         if (targetChannel) {
           resAlert = await sendDiscordEmbed({
             webhookUrl: targetChannel.webhook,
-            title: heartSection.title || "❤️ قلب التحالف — نفاد القائمة",
-            description: alertText,
+            title: heartSection.title || "❤️ قلب التحالف",
+            description: formatTrilingualDiscordBody({
+              title: alertTranslations.ar.title,
+              text: alertTranslations.ar.text,
+              translations: alertTranslations
+            }),
             color: heartSection.color ?? 0xFF4D6D,
-            thumbnail: nextHeart.thumbnail || heartSection.thumbnail || "",
-            image: nextHeart.image || heartSection.image || "",
-            footerText: "تنبيه نفاد قائمة قرعة قلب التحالف"
+            thumbnail: heartImgs.thumbnail,
+            image: heartImgs.image,
+            footerText: "إدارة تنبيهات Valhalla"
           });
         } else {
           resAlert = await dispatchMessageToChannels(config, {
             sectionId: "heart",
-            title: heartSection.title || "❤️ قلب التحالف — نفاد القائمة",
-            text: alertText,
+            title: heartSection.title || "❤️ قلب التحالف",
+            messageTitle: alertTranslations.ar.title,
+            text: alertTranslations.ar.text,
+            translations: alertTranslations,
             color: heartSection.color ?? 0xFF4D6D,
-            thumbnail: nextHeart.thumbnail || heartSection.thumbnail || "",
-            image: nextHeart.image || heartSection.image || "",
-            footerText: "تنبيه نفاد قائمة قرعة قلب التحالف"
+            thumbnail: heartImgs.thumbnail,
+            image: heartImgs.image,
+            footerText: "إدارة تنبيهات Valhalla"
           });
         }
 
@@ -213,6 +296,8 @@ export default async function handler(req, res) {
     if (changed) {
       finalConfig = await saveConfig({
         ...config,
+        weeklyMessages: nextWeeklyMessages,
+        gollionMessages: nextGollionMessages,
         sentLog: pruneSentLog(nextSentLog),
         allianceHeart: nextHeart
       });
@@ -231,7 +316,7 @@ export default async function handler(req, res) {
       errorCount,
       logs,
       heartResult,
-      config: isAdmin ? sanitizeConfigForClient(finalConfig) : undefined
+      config: auth ? sanitizeConfigForClient(finalConfig, auth.user) : undefined
     });
   } catch (err) {
     return sendJson(res, 500, {
