@@ -35,6 +35,7 @@ import {
   formatTime12HourCompact,
   formatTrilingualDiscordBodyClient,
   getClientGollionCycleDay,
+  getRiyadhNowParts,
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "../utils/clientHelpers";
@@ -136,11 +137,13 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const [autoMatchedMsgColor, setAutoMatchedMsgColor] = useState<Record<string, boolean>>({});
   const debounceTimers = useRef<Record<string, number>>({});
 
-  // New message draft state (single primary time picker synced cleanly)
+  // New message draft state (defaulting to today in Saudi time & next upcoming minute)
   const [newTaskName, setNewTaskName] = useState("");
   const [newText, setNewText] = useState("");
-  const [newDays, setNewDays] = useState<number[]>([1]);
-  const [newTimes, setNewTimes] = useState<string[]>(["20:00"]);
+  const [newDays, setNewDays] = useState<number[]>(() => [getRiyadhNowParts(new Date()).dayOfWeek]);
+  const [newTimes, setNewTimes] = useState<string[]>(() => [
+    getRiyadhNowParts(new Date(Date.now() + 60000)).hhmm
+  ]);
   const [newCycleDay, setNewCycleDay] = useState<1 | 2>(1);
   const [newColor, setNewColor] = useState<number>(section.color);
   const [newTranslations, setNewTranslations] = useState<TrilingualTranslations | null>(null);
@@ -561,7 +564,15 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowAddForm((v) => !v)}
+            onClick={() => {
+              if (!showAddForm) {
+                const todayRiyadh = getRiyadhNowParts(new Date());
+                const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 60000));
+                setNewDays([todayRiyadh.dayOfWeek]);
+                setNewTimes([nextMinRiyadh.hhmm]);
+              }
+              setShowAddForm((v) => !v);
+            }}
             className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
