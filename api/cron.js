@@ -10,7 +10,14 @@ import {
   evaluateCronTick,
   reorderSentMessages
 } from "./_lib/scheduler.js";
-import { getStorageMode, loadConfig, sanitizeConfigForClient, saveConfig } from "./_lib/storage.js";
+import {
+  getCronPing,
+  getStorageMode,
+  loadConfig,
+  sanitizeConfigForClient,
+  saveConfig,
+  saveCronPing
+} from "./_lib/storage.js";
 import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
 
 function sendJson(res, status, payload) {
@@ -73,8 +80,22 @@ export default async function handler(req, res) {
     );
 
     if (cronSecret && !auth && !isCronSecretValid) {
+      const prevPing = (await getCronPing()) || { external: null, manual: null };
+      const prevExtMs = prevPing?.external?.at ? Date.parse(prevPing.external.at) : 0;
+      const failEntry = {
+        at: new Date().toISOString(),
+        ok: false,
+        status: 401,
+        source: "external",
+        error: "فشل التحقق من CRON_SECRET (401) — تأكد من تطابق الرمز في cron-job.org مع Vercel."
+      };
+      if (!prevPing.external || prevPing.external.status !== 401 || Date.now() - prevExtMs >= 60_000) {
+        await saveCronPing({ ...prevPing, external: failEntry });
+      }
       return sendJson(res, 401, { ok: false, error: "غير مصرح بتشغيل المجدول." });
     }
+
+    const callerSource = auth && !isCronSecretValid ? "manual" : "external";
 
     const now = new Date();
     const evaluation = evaluateCronTick(config, now);
@@ -385,6 +406,39 @@ export default async function handler(req, res) {
     const sentCount = logs.filter((l) => l.ok).length;
     const errorCount = logs.filter((l) => !l.ok).length;
 
+    const prevPing = (await getCronPing()) || { external: null, manual: null };
+    const entry = {
+      at: now.toISOString(),
+      ok: errorCount === 0,
+      status: 200,
+      source: callerSource,
+      sentCount,
+      errorCount,
+      riyadhHhmm: evaluation.riyadh.hhmm,
+      error: errorCount > 0 ? logs.find((l) => !l.ok)?.error || "خطأ في إرسال Discord" : null
+    };
+
+    let nextPing = {
+      external: callerSource === "external" ? entry : prevPing.external || null,
+      manual: callerSource === "manual" ? entry : prevPing.manual || null
+    };
+
+    const prevExtMs = prevPing?.external?.at ? Date.parse(prevPing.external.at) : 0;
+    const shouldWritePing =
+      callerSource === "manual" ||
+      sentCount > 0 ||
+      errorCount > 0 ||
+      !prevPing.external ||
+      !prevPing.external.ok ||
+      prevPing.external.status !== 200 ||
+      now.getTime() - prevExtMs >= 120_000;
+
+    if (shouldWritePing) {
+      await saveCronPing(nextPing);
+    } else if (callerSource === "external") {
+      nextPing = { ...prevPing, external: entry };
+    }
+
     return sendJson(res, 200, {
       ok: errorCount === 0,
       storageMode,
@@ -394,6 +448,7 @@ export default async function handler(req, res) {
       sentCount,
       errorCount,
       logs,
+      cronPing: nextPing,
       heartResult,
       config: auth ? sanitizeConfigForClient(finalConfig, auth.user) : undefined
     });

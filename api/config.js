@@ -23,6 +23,7 @@ import { computeNextSendAt, drawRandomHeartWinner } from "./_lib/scheduler.js";
 import {
   deleteResetRecord,
   deleteSessionRecord,
+  getCronPing,
   getResetRecord,
   getStorageMode,
   loadConfig,
@@ -178,10 +179,12 @@ export default async function handler(req, res) {
         { sid: auth.payload.sid, uid: auth.user.id, username: auth.user.username, role: auth.user.role },
         30 * 24 * 60 * 60 * 1000
       );
+      const cronPing = await getCronPing();
       return sendJson(res, 200, {
         ok: true,
         token,
         storageMode,
+        cronPing,
         config: sanitizeConfigForClient(config, auth.user)
       });
     }
@@ -226,11 +229,13 @@ export default async function handler(req, res) {
         clearSessionCookie(req, res);
       }
 
+      const cronPing = await getCronPing();
       return sendJson(res, 200, {
         ok: true,
         token,
         rememberMe,
         storageMode,
+        cronPing,
         config: sanitizeConfigForClient(config, matchedUser)
       });
     }
