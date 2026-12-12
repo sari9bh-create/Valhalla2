@@ -1,0 +1,6 @@
+{
+  "name": "إدارة تنبيهات Valhalla",
+  "description": "لوحة إدارة تنبيهات Valhalla — نظام متكامل لجدولة تنبيهات Discord بتوقيت السعودية (Asia/Riyadh) ودعم Upstash Redis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
