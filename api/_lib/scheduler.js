@@ -205,63 +205,78 @@ export function evaluateCronTick(config, now = new Date()) {
   const gollionInfo = getGollionCycleDayInfo(config?.gollionAnchorDate, now);
 
   const dueWeekly = [];
-  for (const msg of config?.weeklyMessages || []) {
-    if (!msg || !msg.enabled) continue;
-    if (!isSectionEnabled(config, msg.channel)) continue;
-    if (!Array.isArray(msg.days) || !msg.days.includes(riyadh.dayOfWeek)) continue;
-    if (!Array.isArray(msg.times) || !msg.times.includes(riyadh.hhmm)) continue;
-
-    const dedupeKey = `w:${msg.id}:${riyadh.dateStr}:${riyadh.hhmm}`;
-    if (sentLog[dedupeKey]) continue;
-
-    dueWeekly.push({ msg, dedupeKey });
-  }
-
+  const seenWeeklyIds = new Set();
   const dueGollion = [];
-  if (gollionInfo && gollionInfo.started) {
-    for (const msg of config?.gollionMessages || []) {
-      if (!msg || !msg.enabled) continue;
-      if (!isSectionEnabled(config, msg.channel)) continue;
-      const targetCycleDay = msg.cycleDay === 2 ? 2 : 1;
-      if (targetCycleDay !== gollionInfo.cycleDay) continue;
-      if (!Array.isArray(msg.times) || !msg.times.includes(riyadh.hhmm)) continue;
+  const seenGollionIds = new Set();
+  let heartAction = null;
 
-      const dedupeKey = `g:${msg.id}:c${gollionInfo.cycleIndex}:${riyadh.hhmm}`;
+  // Check current minute (0) plus up to 2 minutes back (1, 2) so slight cron-job jitter never skips a task
+  for (let offsetMin = 0; offsetMin <= 2; offsetMin += 1) {
+    const checkDate = offsetMin === 0 ? now : new Date(now.getTime() - offsetMin * 60000);
+    const checkRiyadh = offsetMin === 0 ? riyadh : getRiyadhParts(checkDate);
+    const checkGollion =
+      offsetMin === 0 ? gollionInfo : getGollionCycleDayInfo(config?.gollionAnchorDate, checkDate);
+
+    for (const msg of config?.weeklyMessages || []) {
+      if (!msg || !msg.enabled || seenWeeklyIds.has(msg.id)) continue;
+      if (!isSectionEnabled(config, msg.channel)) continue;
+      if (!Array.isArray(msg.days) || !msg.days.includes(checkRiyadh.dayOfWeek)) continue;
+      if (!Array.isArray(msg.times) || !msg.times.includes(checkRiyadh.hhmm)) continue;
+
+      const dedupeKey = `w:${msg.id}:${checkRiyadh.dateStr}:${checkRiyadh.hhmm}`;
       if (sentLog[dedupeKey]) continue;
 
-      dueGollion.push({ msg, dedupeKey, cycleIndex: gollionInfo.cycleIndex });
+      seenWeeklyIds.add(msg.id);
+      dueWeekly.push({ msg, dedupeKey });
     }
-  }
 
-  // Alliance Heart Raffle evaluation (exact Asia/Riyadh cycleDay + drawTime, no Minute Offset)
-  let heartAction = null;
-  const heart = config?.allianceHeart;
-  if (heart?.enabled && isSectionEnabled(config, "heart")) {
-    const poolEmpty = !Array.isArray(heart.pool) || heart.pool.length === 0;
-    const targetCycleDay = heart.cycleDay === 2 ? 2 : 1;
-    const targetDrawTime = heart.drawTime || "20:50";
-    const isDueMinute =
-      gollionInfo &&
-      gollionInfo.started &&
-      gollionInfo.cycleDay === targetCycleDay &&
-      riyadh.hhmm === targetDrawTime &&
-      heart.lastDrawCycle !== gollionInfo.cycleIndex;
+    if (checkGollion && checkGollion.started) {
+      for (const msg of config?.gollionMessages || []) {
+        if (!msg || !msg.enabled || seenGollionIds.has(msg.id)) continue;
+        if (!isSectionEnabled(config, msg.channel)) continue;
+        const targetCycleDay = msg.cycleDay === 2 ? 2 : 1;
+        if (targetCycleDay !== checkGollion.cycleDay) continue;
+        if (!Array.isArray(msg.times) || !msg.times.includes(checkRiyadh.hhmm)) continue;
 
-    if (isDueMinute) {
-      if (!poolEmpty) {
-        heartAction = { type: "draw", cycleIndex: gollionInfo.cycleIndex };
-      } else {
-        heartAction = { type: "empty_alert", cycleIndex: gollionInfo.cycleIndex, isCycleStart: true };
+        const dedupeKey = `g:${msg.id}:c${checkGollion.cycleIndex}:${checkRiyadh.hhmm}`;
+        if (sentLog[dedupeKey]) continue;
+
+        seenGollionIds.add(msg.id);
+        dueGollion.push({ msg, dedupeKey, cycleIndex: checkGollion.cycleIndex });
       }
-    } else if (poolEmpty && heart.emptyCycleStartedAt) {
-      const intervalMin = Math.max(1, Number(heart.emptyAlertIntervalMinutes) || 300);
-      const lastAlertMs = heart.lastEmptyAlertAt ? new Date(heart.lastEmptyAlertAt).getTime() : 0;
-      if (!lastAlertMs || now.getTime() - lastAlertMs >= intervalMin * 60000) {
-        heartAction = {
-          type: "empty_alert",
-          cycleIndex: gollionInfo?.cycleIndex ?? null,
-          isCycleStart: false
-        };
+    }
+
+    // Alliance Heart Raffle evaluation (exact Asia/Riyadh cycleDay + drawTime, no Minute Offset)
+    if (!heartAction) {
+      const heart = config?.allianceHeart;
+      if (heart?.enabled && isSectionEnabled(config, "heart")) {
+        const poolEmpty = !Array.isArray(heart.pool) || heart.pool.length === 0;
+        const targetCycleDay = heart.cycleDay === 2 ? 2 : 1;
+        const targetDrawTime = heart.drawTime || "20:50";
+        const isDueMinute =
+          checkGollion &&
+          checkGollion.started &&
+          checkGollion.cycleDay === targetCycleDay &&
+          checkRiyadh.hhmm === targetDrawTime &&
+          heart.lastDrawCycle !== checkGollion.cycleIndex;
+
+        if (isDueMinute) {
+          if (!poolEmpty) {
+            heartAction = { type: "draw", cycleIndex: checkGollion.cycleIndex };
+          } else {
+            heartAction = { type: "empty_alert", cycleIndex: checkGollion.cycleIndex, isCycleStart: true };
+          }
+        } else if (offsetMin === 0 && poolEmpty && heart.emptyCycleStartedAt) {
+          const intervalMin = Math.max(1, Number(heart.emptyAlertIntervalMinutes) || 300);
+          const lastAlertMs = heart.lastEmptyAlertAt ? new Date(heart.lastEmptyAlertAt).getTime() : 0;
+          if (!lastAlertMs || now.getTime() - lastAlertMs >= intervalMin * 60000) {
+            heartAction = {
+              type: "empty_alert",
+              cycleIndex: gollionInfo?.cycleIndex ?? null,
+              isCycleStart: false
+            };
+          }
+        }
       }
     }
   }
