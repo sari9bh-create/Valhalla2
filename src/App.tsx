@@ -113,6 +113,7 @@ export default function App() {
   const autoSaveTimerRef = useRef<number | null>(null);
   const mutationVersionRef = useRef<number>(0);
   const isSavingRef = useRef<boolean>(false);
+  const activeSavePromiseRef = useRef<Promise<boolean> | null>(null);
   const queuedSaveRef = useRef<{
     silentSuccess?: boolean;
     successMessage?: string;
@@ -157,7 +158,7 @@ export default function App() {
     setToast({ type, message });
     window.setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
-    }, 4500);
+    }, type === "error" ? 7500 : 4500);
   };
 
   // Warn browser on page reload/close if there are unsaved message edits
@@ -288,7 +289,8 @@ export default function App() {
     setSaving(true);
     const capturedVersion = mutationVersionRef.current;
 
-    try {
+    const runSave = async (): Promise<boolean> => {
+      try {
       let payloadToSave = targetConfig;
       const currentDirtyIds = dirtyIdsRef.current;
       const baseSaved = savedConfigRef.current;
@@ -358,15 +360,37 @@ export default function App() {
     } catch {
       showToast("error", "حدث خطأ أثناء الاتصال بقاعدة البيانات.");
       return false;
-    } finally {
-      isSavingRef.current = false;
-      setSaving(false);
+      } finally {
+        isSavingRef.current = false;
+        activeSavePromiseRef.current = null;
+        setSaving(false);
 
-      const nextQueued = queuedSaveRef.current;
-      queuedSaveRef.current = null;
-      if (nextQueued && configRef.current) {
-        void persistConfig(configRef.current, nextQueued);
+        const nextQueued = queuedSaveRef.current;
+        queuedSaveRef.current = null;
+        if (nextQueued && configRef.current) {
+          void persistConfig(configRef.current, nextQueued);
+        }
       }
+    };
+
+    const p = runSave();
+    activeSavePromiseRef.current = p;
+    return p;
+  };
+
+  const flushPendingSave = async () => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+      if (configRef.current) {
+        await persistConfig(configRef.current, {
+          silentSuccess: true,
+          preserveDirtyMessages: true
+        });
+      }
+    }
+    while (activeSavePromiseRef.current) {
+      await activeSavePromiseRef.current;
     }
   };
 
@@ -377,6 +401,7 @@ export default function App() {
     }
     const delay = immediate ? 120 : 650;
     autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
       if (configRef.current) {
         void persistConfig(configRef.current, {
           silentSuccess: true,
@@ -597,6 +622,7 @@ export default function App() {
     const key = payload.taskId || "section-top";
     setTestingSendId(key);
     try {
+      await flushPendingSave();
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
@@ -692,6 +718,7 @@ export default function App() {
     if (!token || !config) return null;
     setRunningCron(true);
     try {
+      await flushPendingSave();
       const res = await fetch("/api/cron", {
         method: "POST",
         credentials: "include",
