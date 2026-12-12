@@ -50,10 +50,27 @@ export default async function handler(req, res) {
     const config = await loadConfig();
     const storageMode = getStorageMode();
 
-    const cronSecret = process.env.CRON_SECRET;
-    const authHeader = req.headers?.authorization || req.headers?.Authorization || "";
+    const cronSecret = String(process.env.CRON_SECRET || "").trim();
+    const authHeader = String(req.headers?.authorization || req.headers?.Authorization || "").trim();
+    const xCronSecret = String(req.headers?.["x-cron-secret"] || req.headers?.["X-Cron-Secret"] || "").trim();
+    let querySecret = "";
+    try {
+      const parsedUrl = new URL(String(req.url || "/api/cron"), "http://localhost");
+      querySecret = String(
+        parsedUrl.searchParams.get("secret") || parsedUrl.searchParams.get("token") || ""
+      ).trim();
+    } catch {
+      querySecret = "";
+    }
+
     const auth = isRequestAuthorized(req, config);
-    const isCronSecretValid = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
+    const isCronSecretValid = Boolean(
+      cronSecret &&
+        (authHeader === `Bearer ${cronSecret}` ||
+          authHeader === cronSecret ||
+          xCronSecret === cronSecret ||
+          querySecret === cronSecret)
+    );
 
     if (cronSecret && !auth && !isCronSecretValid) {
       return sendJson(res, 401, { ok: false, error: "غير مصرح بتشغيل المجدول." });
