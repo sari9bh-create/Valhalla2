@@ -19,6 +19,7 @@ interface ScheduleOverviewViewProps {
   runningCron: boolean;
   lastCronResult: CronResponse | null;
   cronPing: CronPingStatus | null;
+  cronSecretEnabled?: boolean;
   onRefreshStatus?: () => void;
   refreshing?: boolean;
   onSelectSection: (sectionId: string) => void;
@@ -31,6 +32,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   runningCron,
   lastCronResult,
   cronPing,
+  cronSecretEnabled = false,
   onRefreshStatus,
   refreshing = false,
   onSelectSection
@@ -252,7 +254,14 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             {cronEndpointUrl}
           </div>
           <p className="text-[10.5px] text-slate-400 leading-relaxed">
-            على خطة Vercel المجانية يجب تفعيل استدعاء هذا الرابط كل دقيقة عبر cron-job.org؛ وإذا وضعت <span className="font-mono text-slate-200">CRON_SECRET</span> أضف ترويسة <span dir="ltr" className="font-mono text-slate-200">Authorization: Bearer YOUR_SECRET</span> أو <span dir="ltr" className="font-mono text-slate-200">?secret=YOUR_SECRET</span> في نهاية الرابط.
+            على خطة Vercel المجانية يجب تفعيل استدعاء هذا الرابط كل دقيقة عبر cron-job.org.{" "}
+            {cronSecretEnabled ? (
+              <span className="text-amber-300 font-semibold">
+                تنبيه: متغير <span className="font-mono">CRON_SECRET</span> مفعّل حالياً في Vercel، لذا يجب إضافة <span dir="ltr" className="font-mono text-slate-200">?secret=YOUR_SECRET</span> في نهاية الرابط أو ترويسة <span dir="ltr" className="font-mono text-slate-200">Authorization: Bearer YOUR_SECRET</span> (أو حذف CRON_SECRET من Vercel ثم Redeploy).
+              </span>
+            ) : (
+              <span>لا يوجد CRON_SECRET مفعّل حالياً — الرابط أعلاه يعمل مباشرة في cron-job.org.</span>
+            )}
           </p>
 
           {/* External Cron Connectivity Diagnostic */}
