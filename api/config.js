@@ -180,11 +180,13 @@ export default async function handler(req, res) {
         30 * 24 * 60 * 60 * 1000
       );
       const cronPing = await getCronPing();
+      const cronSecretEnabled = Boolean(String(process.env.CRON_SECRET || "").trim());
       return sendJson(res, 200, {
         ok: true,
         token,
         storageMode,
         cronPing,
+        cronSecretEnabled,
         config: sanitizeConfigForClient(config, auth.user)
       });
     }
@@ -230,12 +232,14 @@ export default async function handler(req, res) {
       }
 
       const cronPing = await getCronPing();
+      const cronSecretEnabled = Boolean(String(process.env.CRON_SECRET || "").trim());
       return sendJson(res, 200, {
         ok: true,
         token,
         rememberMe,
         storageMode,
         cronPing,
+        cronSecretEnabled,
         config: sanitizeConfigForClient(config, matchedUser)
       });
     }
