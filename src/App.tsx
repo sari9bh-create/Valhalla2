@@ -142,6 +142,7 @@ export default function App() {
   const [runningCron, setRunningCron] = useState(false);
   const [lastCronResult, setLastCronResult] = useState<CronResponse | null>(null);
   const [cronPing, setCronPing] = useState<CronPingStatus | null>(null);
+  const [cronSecretEnabled, setCronSecretEnabled] = useState<boolean>(false);
   const [testingSendId, setTestingSendId] = useState<string | null>(null);
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
@@ -192,6 +193,7 @@ export default function App() {
           setSavedConfig(data.config);
           setStorageMode(data.storageMode || "local");
           setCronPing(data.cronPing || null);
+          setCronSecretEnabled(Boolean(data.cronSecretEnabled));
           setDirtyMessageIds(new Set());
         }
       } catch {
@@ -235,6 +237,7 @@ export default function App() {
       setSavedConfig(data.config);
       setStorageMode(data.storageMode || "local");
       setCronPing(data.cronPing || null);
+      setCronSecretEnabled(Boolean(data.cronSecretEnabled));
       setDirtyMessageIds(new Set());
       setMainTab("sections");
     } catch {
@@ -262,6 +265,7 @@ export default function App() {
     setLoginError(null);
     setLastCronResult(null);
     setCronPing(null);
+    setCronSecretEnabled(false);
   };
 
   const persistConfig = async (
@@ -483,6 +487,7 @@ export default function App() {
         setConfig(data.config);
         setSavedConfig(data.config);
         setCronPing(data.cronPing || null);
+        setCronSecretEnabled(Boolean(data.cronSecretEnabled));
         setDirtyMessageIds(new Set());
         showToast("success", "تم تحديث البيانات من قاعدة البيانات.");
       }
@@ -1220,6 +1225,7 @@ export default function App() {
               runningCron={runningCron}
               lastCronResult={lastCronResult}
               cronPing={cronPing}
+              cronSecretEnabled={cronSecretEnabled}
               onRefreshStatus={executeRefreshFromServer}
               refreshing={refreshing}
               onSelectSection={(secId) => {
