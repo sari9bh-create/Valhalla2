@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { ImageOff } from "lucide-react";
-import { colorNumberToHex } from "../utils/clientHelpers";
+import { colorNumberToHex, getRiyadhNowParts } from "../utils/clientHelpers";
 
 interface DiscordEmbedPreviewProps {
   title: string;
@@ -31,6 +31,7 @@ export const DiscordEmbedPreview: React.FC<DiscordEmbedPreviewProps> = ({
   }, [image]);
 
   const accentHex = colorNumberToHex(color);
+  const riyadhNow = getRiyadhNowParts();
 
   return (
     <div
@@ -40,14 +41,16 @@ export const DiscordEmbedPreview: React.FC<DiscordEmbedPreviewProps> = ({
       {/* Discord Bot Header */}
       <div className="flex items-center gap-2 mb-2">
         <div className="w-7 h-7 rounded-full bg-[#5865F2] flex items-center justify-center text-white text-[11px] font-bold shrink-0">
-          بوت
+          V
         </div>
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[12px] font-semibold text-white truncate">تنبيهات التحالف</span>
+          <span className="text-[12px] font-semibold text-white truncate">إدارة تنبيهات Valhalla</span>
           <span className="rounded bg-[#5865F2] px-1 py-0.5 text-[9px] font-semibold text-white leading-none shrink-0">
             APP
           </span>
-          <span className="text-[10px] text-[#949BA4] font-mono tabular-nums shrink-0">اليوم</span>
+          <span className="text-[10px] text-[#949BA4] font-mono tabular-nums shrink-0">
+            اليوم {riyadhNow.time12Short}
+          </span>
         </div>
       </div>
 
@@ -63,7 +66,7 @@ export const DiscordEmbedPreview: React.FC<DiscordEmbedPreviewProps> = ({
                 {title}
               </div>
             )}
-            <div className="text-[11.5px] sm:text-[12px] text-[#DBDEE1] whitespace-pre-wrap leading-relaxed break-words">
+            <div className="text-[11px] sm:text-[11.5px] text-[#DBDEE1] whitespace-pre-wrap leading-relaxed break-words max-h-60 overflow-y-auto pl-1">
               {description || "اكتب نص الرسالة هنا لمعاينة الشكل المباشر في Discord..."}
             </div>
           </div>
@@ -89,13 +92,13 @@ export const DiscordEmbedPreview: React.FC<DiscordEmbedPreviewProps> = ({
         </div>
 
         {image && !imgError && (
-          <div className="mt-2.5 rounded-md overflow-hidden bg-[#1E1F22] border border-white/10 max-h-48">
+          <div className="mt-2.5 rounded-md overflow-hidden bg-[#1E1F22] border border-white/10 max-h-44">
             <img
               src={image}
               alt="الصورة السفلية للبطاقة"
               referrerPolicy="no-referrer"
               onError={() => setImgError(true)}
-              className="w-full max-h-48 object-cover"
+              className="w-full max-h-44 object-cover"
             />
           </div>
         )}

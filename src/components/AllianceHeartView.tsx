@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Award,
@@ -6,34 +6,50 @@ import {
   Dices,
   Heart,
   Info,
+  Languages,
   Send,
   Trash2,
   UserPlus,
   Users
 } from "lucide-react";
-import { AllianceHeartConfig, AppConfig, SectionConfig } from "../types";
+import { AllianceHeartConfig, AppConfig, SectionConfig, TrilingualTranslations } from "../types";
 import {
+  computeNextSendAtClient,
+  formatCountdownAr,
   formatIsoDateAr,
   formatMinutesToDurationAr,
-  formatOffsetToRiyadh,
-  getClientGollionCycle,
-  parseBulkNamesClient
+  formatTime12HourAr,
+  formatTrilingualDiscordBodyClient,
+  getClientGollionCycleDay,
+  parseBulkNamesClient,
+  resolveEffectiveCardImagesClient
 } from "../utils/clientHelpers";
 import { SectionCardEditor } from "./SectionCardEditor";
+import { Time12Picker } from "./Time12Picker";
 
 interface AllianceHeartViewProps {
   section: SectionConfig;
   config: AppConfig;
+  isAdmin: boolean;
   onUpdateSection: (sectionId: string, patch: Partial<SectionConfig>) => void;
   onUpdateHeart: (patch: Partial<AllianceHeartConfig>) => void;
+  onTranslate: (payload: {
+    title: string;
+    text: string;
+    sourceLang?: "ar" | "en" | "ru";
+  }) => Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null>;
   onManualDraw: (sendToDiscord: boolean) => Promise<void>;
   onTestSend: (payload: {
     sectionId: string;
     title: string;
+    messageTitle?: string;
     text: string;
+    translations?: TrilingualTranslations;
     color: number;
     thumbnail: string;
     image: string;
+    defaultThumbnail?: string;
+    defaultImage?: string;
     footerText: string;
   }) => Promise<void>;
   drawing: boolean;
@@ -43,8 +59,10 @@ interface AllianceHeartViewProps {
 export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
   section,
   config,
+  isAdmin,
   onUpdateSection,
   onUpdateHeart,
+  onTranslate,
   onManualDraw,
   onTestSend,
   drawing,
@@ -53,23 +71,57 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
   const heart = config.allianceHeart;
   const [bulkInput, setBulkInput] = useState("");
   const [deduplicate, setDeduplicate] = useState(true);
+  const [translatingTemplate, setTranslatingTemplate] = useState(false);
+  const [now, setNow] = useState(() => new Date());
 
-  const sampleName =
-    heart.pool[0] || heart.winners[0]?.name || "اسم البطل المختار";
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
 
-  const previewDescription = useMemo(() => {
-    return (heart.winTemplate || "").replace(/\{name\}/g, sampleName);
-  }, [heart.winTemplate, sampleName]);
+  const sampleName = heart.pool[0] || heart.winners[0]?.name || "اسم البطل المختار";
 
-  const offsetTime = useMemo(
-    () => formatOffsetToRiyadh(config.gollionStart, heart.offsetFromGollionStart),
-    [config.gollionStart, heart.offsetFromGollionStart]
+  const renderedTranslations = useMemo<TrilingualTranslations>(() => {
+    const baseTr = heart.translations;
+    const arText = (baseTr?.ar?.text || heart.winTemplate || "").replace(/\{name\}/g, sampleName);
+    const enText = (baseTr?.en?.text || heart.winTemplate || "").replace(/\{name\}/g, sampleName);
+    const ruText = (baseTr?.ru?.text || heart.winTemplate || "").replace(/\{name\}/g, sampleName);
+    return {
+      ar: { title: baseTr?.ar?.title || section.title || section.name, text: arText },
+      en: { title: baseTr?.en?.title || "❤️ Alliance Heart", text: enText },
+      ru: { title: baseTr?.ru?.title || "❤️ Сердце альянса", text: ruText }
+    };
+  }, [heart.translations, heart.winTemplate, sampleName, section.title, section.name]);
+
+  const previewDescription = useMemo(
+    () =>
+      formatTrilingualDiscordBodyClient(
+        section.title || section.name,
+        renderedTranslations.ar.text,
+        renderedTranslations
+      ),
+    [renderedTranslations, section.title, section.name]
   );
 
   const cycleInfo = useMemo(
-    () => getClientGollionCycle(config.gollionStart),
-    [config.gollionStart]
+    () => getClientGollionCycleDay(config.gollionAnchorDate, now),
+    [config.gollionAnchorDate, now]
   );
+
+  const nextDrawDate = useMemo(
+    () =>
+      heart.enabled
+        ? computeNextSendAtClient(
+            { cycleDay: heart.cycleDay || 1, times: [heart.drawTime || "20:50"] },
+            config.gollionAnchorDate,
+            now,
+            true
+          )
+        : null,
+    [heart.enabled, heart.cycleDay, heart.drawTime, config.gollionAnchorDate, now]
+  );
+
+  const effectiveImgs = resolveEffectiveCardImagesClient(heart, section);
 
   const handleAppendNames = () => {
     if (!bulkInput.trim()) return;
@@ -95,65 +147,108 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
     onUpdateHeart({ pool: nextPool });
   };
 
+  const handleTranslateTemplate = async () => {
+    setTranslatingTemplate(true);
+    try {
+      const res = await onTranslate({
+        title: section.title || section.name,
+        text: heart.winTemplate
+      });
+      if (res?.translations) {
+        onUpdateHeart({ translations: res.translations });
+      }
+    } finally {
+      setTranslatingTemplate(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Top Pinned Discord Card Studio for Alliance Heart */}
       <SectionCardEditor
         section={section}
+        isAdmin={isAdmin}
         previewTitle={section.title || section.name}
         previewText={previewDescription}
-        previewFooter="قرعة قلب التحالف"
-        previewThumbnail={heart.thumbnail || section.thumbnail}
-        previewImage={heart.image || section.image}
+        previewFooter="إدارة تنبيهات Valhalla · قرعة قلب التحالف"
+        previewThumbnail={effectiveImgs.thumbnail}
+        previewImage={effectiveImgs.image}
         onUpdateSection={(patch) => {
           onUpdateSection(section.id, patch);
-          if (patch.thumbnail !== undefined) onUpdateHeart({ thumbnail: patch.thumbnail });
-          if (patch.image !== undefined) onUpdateHeart({ image: patch.image });
+          const heartPatch: Partial<AllianceHeartConfig> = {};
+          if (patch.thumbnail !== undefined) heartPatch.thumbnail = patch.thumbnail;
+          if (patch.image !== undefined) heartPatch.image = patch.image;
+          if (patch.defaultThumbnail !== undefined) heartPatch.defaultThumbnail = patch.defaultThumbnail;
+          if (patch.defaultImage !== undefined) heartPatch.defaultImage = patch.defaultImage;
+          if (patch.defaultImagesConfirmed !== undefined) {
+            heartPatch.defaultImagesConfirmed = patch.defaultImagesConfirmed;
+          }
+          if (Object.keys(heartPatch).length > 0) {
+            onUpdateHeart(heartPatch);
+          }
         }}
         testingSend={testingSend}
         onTestSend={() =>
           onTestSend({
             sectionId: "heart",
             title: section.title || section.name,
-            text: previewDescription,
+            messageTitle: section.title || section.name,
+            text: renderedTranslations.ar.text,
+            translations: renderedTranslations,
             color: section.color,
             thumbnail: heart.thumbnail || section.thumbnail || "",
             image: heart.image || section.image || "",
-            footerText: "اختبار بطاقة قلب التحالف"
+            defaultThumbnail: heart.defaultThumbnail || section.defaultThumbnail || "",
+            defaultImage: heart.defaultImage || section.defaultImage || "",
+            footerText: "إدارة تنبيهات Valhalla"
           })
         }
       />
 
-      {/* How the Raffle Works — Clear Explanation */}
+      {/* How the Raffle Works + Live Countdown */}
       <section className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-2.5">
-        <div className="flex items-start gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 flex items-center justify-center shrink-0">
-            <Info className="w-4 h-4" />
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 flex-1 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 flex items-center justify-center shrink-0">
+              <Info className="w-4 h-4" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
+                آلية عمل قرعة «قلب التحالف» بتوقيت السعودية (نظام 12 ساعة)
+              </h3>
+              <p className="text-[11.5px] sm:text-[12.5px] text-slate-300 leading-relaxed">
+                تعمل القرعة تلقائياً في{" "}
+                <span className="text-white font-semibold">
+                  اليوم {heart.cycleDay === 2 ? "الثاني" : "الأول"}
+                </span>{" "}
+                من دورة الـ 48 ساعة عند الساعة{" "}
+                <span className="font-mono text-emerald-300">
+                  {formatTime12HourAr(heart.drawTime || "20:50")}
+                </span>{" "}
+                بتوقيت السعودية (Asia/Riyadh). عند الفوز يُحذف اسم الفائز تلقائياً من القائمة ويُرسل باللغات الثلاث إلى Discord، وإذا فرغت القائمة يرسل النظام تنبيهاً متكرراً كل{" "}
+                <span className="font-mono text-amber-300">
+                  {formatMinutesToDurationAr(heart.emptyAlertIntervalMinutes)}
+                </span>{" "}
+                لتعبئتها.
+              </p>
+            </div>
           </div>
-          <div className="space-y-1 min-w-0">
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-              آلية عمل قرعة «قلب التحالف» ومتى تعمل تلقائياً
-            </h3>
-            <p className="text-[11.5px] sm:text-[12.5px] text-slate-300 leading-relaxed">
-              تعتمد القرعة على دورة فخ الغوليون كل <span className="font-mono text-white">48 ساعة (2880 دقيقة)</span> من
-              وقت البداية المحدد (<span className="font-mono text-slate-200" dir="ltr">{config.gollionStart}</span>).
-              افتراضياً تعمل بإزاحة <span className="font-mono text-rose-300">890 دقيقة</span> أي الساعة{" "}
-              <span className="font-mono text-emerald-300">20:50 مساءً</span> بتوقيت الرياض (GMT+3)، قبل بداية فخ الغوليون
-              بـ 10 دقائق. عند الفوز يُحذف اسم الفائز تلقائياً من القائمة ويُسجل في السجل، وإذا فرغت القائمة يرسل النظام
-              تنبيهاً متكرراً كل <span className="font-mono text-amber-300">{heart.emptyAlertIntervalMinutes} دقيقة</span>{" "}
-              ({formatMinutesToDurationAr(heart.emptyAlertIntervalMinutes)}) لتعبئتها.
-            </p>
-            {cycleInfo && cycleInfo.started && (
-              <div className="pt-1 text-[11px] font-mono text-slate-400 tabular-nums">
-                التوقيت المحسوب للإزاحة الحالية ({heart.offsetFromGollionStart} د):{" "}
-                <span className="text-rose-300">{offsetTime.label} (GMT+3)</span> · الدورة الحالية #{cycleInfo.cycleIndex + 1}
+
+          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-center shrink-0">
+            <div className="text-[10px] text-rose-200">العد التنازلي للسحب القادم</div>
+            <div className="text-[14px] font-bold font-mono text-rose-300 tabular-nums mt-0.5">
+              {heart.enabled ? formatCountdownAr(nextDrawDate, now) : "متوقف"}
+            </div>
+            {cycleInfo.started && (
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                الدورة #{cycleInfo.cycleIndex + 1} · اليوم {cycleInfo.cycleDay}
               </div>
             )}
           </div>
         </div>
       </section>
 
-      {/* Raffle Schedule & Template Settings */}
+      {/* Raffle Schedule & Template Settings (Zero Minute Offset) */}
       <section className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
           <div className="flex items-center gap-2">
@@ -178,30 +273,34 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label
-              htmlFor="heart-offset"
+              htmlFor="heart-cycle-day"
               className="block text-[11.5px] font-medium text-slate-300 mb-1"
             >
-              إزاحة التشغيل (بالدقائق من بداية الدورة)
+              يوم التشغيل من دورة 48 ساعة
             </label>
-            <input
-              id="heart-offset"
-              type="number"
-              min={0}
-              max={2879}
-              value={heart.offsetFromGollionStart}
-              onChange={(e) =>
-                onUpdateHeart({
-                  offsetFromGollionStart: Math.max(0, Math.min(2879, Number(e.target.value) || 0))
-                })
-              }
-              className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-slate-100 focus:outline-none focus:border-rose-500"
-            />
-            <span className="block text-[10.5px] text-rose-300 mt-1 font-mono">
-              الموعد: {offsetTime.label} (GMT+3)
+            <select
+              id="heart-cycle-day"
+              value={heart.cycleDay || 1}
+              onChange={(e) => onUpdateHeart({ cycleDay: Number(e.target.value) === 2 ? 2 : 1 })}
+              className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-rose-500"
+            >
+              <option value={1}>اليوم الأول من الدورة</option>
+              <option value={2}>اليوم الثاني من الدورة</option>
+            </select>
+          </div>
+
+          <div>
+            <span className="block text-[11.5px] font-medium text-slate-300 mb-1">
+              وقت السحب (توقيت السعودية 12 ساعة)
             </span>
+            <Time12Picker
+              value={heart.drawTime || "20:50"}
+              onChange={(val) => onUpdateHeart({ drawTime: val })}
+              ariaLabel="وقت سحب قلب التحالف"
+            />
           </div>
 
           <div>
@@ -252,16 +351,22 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
         </div>
 
         <div>
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
             <label
               htmlFor="heart-win-template"
               className="text-[11.5px] font-medium text-slate-300"
             >
-              قالب رسالة الفائز
+              قالب رسالة الفائز — استخدم <code className="text-rose-300 font-mono">{"{name}"}</code> لإدراج الاسم
             </label>
-            <span className="text-[10.5px] text-slate-400">
-              استخدم <code className="text-rose-300 font-mono">{"{name}"}</code> لإدراج اسم الفائز تلقائياً
-            </span>
+            <button
+              type="button"
+              disabled={translatingTemplate}
+              onClick={handleTranslateTemplate}
+              className="min-h-[28px] px-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[10.5px] flex items-center gap-1 cursor-pointer"
+            >
+              <Languages className="w-3.5 h-3.5" />
+              <span>{translatingTemplate ? "جارٍ الترجمة..." : "ترجمة القالب للغات الثلاث"}</span>
+            </button>
           </div>
           <textarea
             id="heart-win-template"

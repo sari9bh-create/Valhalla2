@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronUp, Palette, Send, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Palette, Send, ShieldCheck, Sparkles } from "lucide-react";
 import { SectionConfig } from "../types";
 import { COLOR_PRESETS, colorNumberToHex, hexToColorNumber } from "../utils/clientHelpers";
 import { DiscordEmbedPreview } from "./DiscordEmbedPreview";
@@ -7,8 +7,10 @@ import { ImageField } from "./ImageField";
 
 interface SectionCardEditorProps {
   section: SectionConfig;
+  isAdmin: boolean;
   previewTitle?: string;
   previewText: string;
+  previewColor?: number;
   previewFooter?: string;
   previewThumbnail?: string;
   previewImage?: string;
@@ -19,8 +21,10 @@ interface SectionCardEditorProps {
 
 export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   section,
+  isAdmin,
   previewTitle,
   previewText,
+  previewColor,
   previewFooter,
   previewThumbnail,
   previewImage,
@@ -29,7 +33,17 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   testingSend
 }) => {
   const [collapsed, setCollapsed] = useState(false);
-  const hexColor = colorNumberToHex(section.color);
+  const [showAdminDefaults, setShowAdminDefaults] = useState(false);
+  const hexColor = colorNumberToHex(previewColor ?? section.color);
+
+  const handleConfirmAdminDefaults = () => {
+    if (!isAdmin) return;
+    onUpdateSection({
+      defaultThumbnail: section.thumbnail || section.defaultThumbnail || "",
+      defaultImage: section.image || section.defaultImage || "",
+      defaultImagesConfirmed: true
+    });
+  };
 
   return (
     <section
@@ -40,16 +54,16 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
       <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
         <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-2.5 h-2.5 rounded-sm shrink-0"
+            className="w-3 h-3 rounded-sm shrink-0"
             style={{ backgroundColor: hexColor }}
             aria-hidden="true"
           />
           <div className="min-w-0">
             <h2 className="text-[13.5px] sm:text-[14.5px] font-bold text-slate-100 truncate">
-              بطاقة Discord — {section.name}
+              بطاقة Discord (3 لغات) — {section.name}
             </h2>
             <p className="hidden sm:block text-[10.5px] text-slate-400 truncate">
-              التعديلات والصور هنا تُعمّم تلقائياً على جميع رسائل القسم وفي الإرسال إلى Discord
+              الصورة الحالية تظهر في الإرسال، وعند حذفها تعود تلقائياً صورة الـ Admin الأساسية المعتمدة
             </p>
           </div>
         </div>
@@ -120,7 +134,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               </div>
             </div>
 
-            {/* Color Picker Row */}
+            {/* Expanded Color Picker Row */}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label
@@ -128,7 +142,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                   className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5"
                 >
                   <Palette className="w-3.5 h-3.5 text-slate-400" />
-                  <span>اللون الجانبي للبطاقة</span>
+                  <span>لون البطاقة والتمييز البصري</span>
                 </label>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums" dir="ltr">
                   {hexColor}
@@ -139,9 +153,9 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                 <input
                   id={`sec-color-${section.id}`}
                   type="color"
-                  value={hexColor}
+                  value={colorNumberToHex(section.color)}
                   onChange={(e) => onUpdateSection({ color: hexToColorNumber(e.target.value) })}
-                  className="w-9 h-8 rounded-lg bg-[#0B0F17] border border-slate-700 cursor-pointer p-0.5"
+                  className="w-8 h-7 rounded-lg bg-[#0B0F17] border border-slate-700 cursor-pointer p-0.5"
                 />
                 {COLOR_PRESETS.map((preset) => (
                   <button
@@ -149,9 +163,9 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                     type="button"
                     aria-label={`اختيار اللون ${preset}`}
                     onClick={() => onUpdateSection({ color: hexToColorNumber(preset) })}
-                    className={`w-6 h-6 rounded-md border transition-transform cursor-pointer ${
-                      hexColor === preset
-                        ? "border-white scale-110"
+                    className={`w-5 h-5 rounded-md border transition-transform cursor-pointer ${
+                      colorNumberToHex(section.color) === preset
+                        ? "border-white scale-115 ring-1 ring-white/50"
                         : "border-white/20 hover:scale-105"
                     }`}
                     style={{ backgroundColor: preset }}
@@ -160,13 +174,14 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               </div>
             </div>
 
-            {/* Thumbnail & Image */}
+            {/* Active / Member-Editable Card Images */}
             <div className="grid grid-cols-1 gap-2.5 pt-0.5">
               <ImageField
                 id={`sec-thumb-${section.id}`}
                 label="الصورة المربعة (Thumbnail)"
                 hint="تُعمم على القسم"
                 value={section.thumbnail || ""}
+                fallbackDefaultValue={section.defaultThumbnail || ""}
                 onChange={(val) => onUpdateSection({ thumbnail: val })}
                 previewShape="square"
               />
@@ -175,10 +190,77 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                 label="الصورة السفلية (Image)"
                 hint="تُعمم على القسم"
                 value={section.image || ""}
+                fallbackDefaultValue={section.defaultImage || ""}
                 onChange={(val) => onUpdateSection({ image: val })}
                 previewShape="wide"
               />
             </div>
+
+            {/* Admin-Only Confirmed Default Base Images Controls */}
+            {isAdmin ? (
+              <div className="rounded-xl bg-[#0B0F17] border border-amber-500/25 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <span>صور الـ Admin الأساسية المعتمدة</span>
+                    {section.defaultImagesConfirmed && (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleConfirmAdminDefaults}
+                      className="min-h-[28px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      تأكيد الصور الحالية كأساسية
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminDefaults((v) => !v)}
+                      className="min-h-[28px] px-2 rounded-lg bg-slate-800 text-slate-300 text-[10.5px] cursor-pointer"
+                    >
+                      {showAdminDefaults ? "إخفاء" : "تعديل الأساسي"}
+                    </button>
+                  </div>
+                </div>
+
+                {showAdminDefaults && (
+                  <div className="grid grid-cols-1 gap-2 pt-1 border-t border-slate-800">
+                    <ImageField
+                      id={`sec-def-thumb-${section.id}`}
+                      label="Thumbnail الأساسية (Admin فقط)"
+                      hint="تعود عند حذف العضو للصورة"
+                      value={section.defaultThumbnail || ""}
+                      onChange={(val) =>
+                        onUpdateSection({ defaultThumbnail: val, defaultImagesConfirmed: Boolean(val || section.defaultImage) })
+                      }
+                      previewShape="square"
+                    />
+                    <ImageField
+                      id={`sec-def-img-${section.id}`}
+                      label="Image الأساسية (Admin فقط)"
+                      hint="تعود عند حذف العضو للصورة"
+                      value={section.defaultImage || ""}
+                      onChange={(val) =>
+                        onUpdateSection({ defaultImage: val, defaultImagesConfirmed: Boolean(section.defaultThumbnail || val) })
+                      }
+                      previewShape="wide"
+                    />
+                  </div>
+                )}
+              </div>
+            ) : (
+              (section.defaultThumbnail || section.defaultImage) && (
+                <div className="rounded-xl bg-[#0B0F17] border border-slate-800 px-3 py-2 flex items-center gap-2 text-[10.5px] text-amber-300/90">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    توجد صورة أساسية معتمدة من الـ Admin لهذا القسم؛ إذا حذفت صورتك المخصصة ستعود تلقائياً.
+                  </span>
+                </div>
+              )
+            )}
           </div>
 
           {/* Live Preview Column */}
@@ -186,7 +268,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11.5px] font-semibold text-slate-300 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                <span>معاينة حية لشكل بطاقة Discord</span>
+                <span>معاينة حية (عربي ← إنجليزي ← روسي)</span>
               </span>
 
               <button
@@ -203,10 +285,10 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             <DiscordEmbedPreview
               title={previewTitle || section.title || section.name}
               description={previewText}
-              color={section.color}
-              thumbnail={previewThumbnail || section.thumbnail}
-              image={previewImage || section.image}
-              footerText={previewFooter}
+              color={previewColor ?? section.color}
+              thumbnail={previewThumbnail || section.thumbnail || section.defaultThumbnail}
+              image={previewImage || section.image || section.defaultImage}
+              footerText={previewFooter || "إدارة تنبيهات Valhalla"}
             />
           </div>
         </div>
