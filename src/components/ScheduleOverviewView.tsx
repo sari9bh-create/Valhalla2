@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Calendar, Clock, Database, Play, RefreshCw } from "lucide-react";
-import { AppConfig, CronResponse } from "../types";
+import { AlertTriangle, Calendar, Check, CheckCircle2, Clock, Copy, Database, Play, RefreshCw } from "lucide-react";
+import { AppConfig, CronPingStatus, CronResponse } from "../types";
 import {
   colorNumberToHex,
   computeNextSendAtClient,
   formatCountdownAr,
+  formatIsoDateAr,
   formatTime12HourAr,
   formatTime12HourCompact,
   getClientGollionCycleDay,
@@ -17,6 +18,9 @@ interface ScheduleOverviewViewProps {
   onRunCron: () => Promise<CronResponse | null>;
   runningCron: boolean;
   lastCronResult: CronResponse | null;
+  cronPing: CronPingStatus | null;
+  onRefreshStatus?: () => void;
+  refreshing?: boolean;
   onSelectSection: (sectionId: string) => void;
 }
 
@@ -26,9 +30,26 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   onRunCron,
   runningCron,
   lastCronResult,
+  cronPing,
+  onRefreshStatus,
+  refreshing = false,
   onSelectSection
 }) => {
   const [now, setNow] = useState(() => new Date());
+  const [copiedCronUrl, setCopiedCronUrl] = useState(false);
+
+  const cronEndpointUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/api/cron` : "/api/cron";
+
+  const handleCopyCronUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(cronEndpointUrl);
+      setCopiedCronUrl(true);
+      window.setTimeout(() => setCopiedCronUrl(false), 2500);
+    } catch {
+      // ignore clipboard error
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => setNow(new Date()), 1000);
@@ -203,6 +224,128 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             <Play className="w-4 h-4" />
             <span>{runningCron ? "جارٍ الفحص..." : "تشغيل الفحص الآن"}</span>
           </button>
+        </div>
+
+        {/* External Cron Setup Helper (required on Vercel Hobby for per-minute automatic execution) */}
+        <div className="rounded-xl bg-[#0B0F17] border border-slate-800/90 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11.5px] font-semibold text-indigo-300">
+              رابط المجدول التلقائي الخارجي (cron-job.org — كل 1 دقيقة)
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyCronUrl}
+              className="min-h-[30px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+            >
+              {copiedCronUrl ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedCronUrl ? "تم نسخ الرابط" : "نسخ رابط المجدول"}</span>
+            </button>
+          </div>
+          <div
+            dir="ltr"
+            className="text-[11px] font-mono text-slate-300 bg-[#121826] border border-slate-800 rounded-lg px-2.5 py-1.5 overflow-x-auto"
+          >
+            {cronEndpointUrl}
+          </div>
+          <p className="text-[10.5px] text-slate-400 leading-relaxed">
+            على خطة Vercel المجانية يجب تفعيل استدعاء هذا الرابط كل دقيقة عبر cron-job.org؛ وإذا وضعت <span className="font-mono text-slate-200">CRON_SECRET</span> أضف ترويسة <span dir="ltr" className="font-mono text-slate-200">Authorization: Bearer YOUR_SECRET</span> أو <span dir="ltr" className="font-mono text-slate-200">?secret=YOUR_SECRET</span> في نهاية الرابط.
+          </p>
+
+          {/* External Cron Connectivity Diagnostic */}
+          {(() => {
+            const ext = cronPing?.external || null;
+            const extAtMs = ext?.at ? Date.parse(ext.at) : 0;
+            const ageMin = extAtMs > 0 ? Math.max(0, Math.floor((now.getTime() - extAtMs) / 60000)) : null;
+
+            if (ext && ext.status === 401) {
+              return (
+                <div className="rounded-lg bg-rose-500/10 border border-rose-500/35 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-start gap-2 text-rose-200">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">فشل مصادقة المجدول الخارجي (401 Unauthorized)</div>
+                      <div className="text-rose-300/90 mt-0.5">
+                        {ext.error || "CRON_SECRET غير متطابق."} · آخر محاولة: {formatIsoDateAr(ext.at)}
+                      </div>
+                    </div>
+                  </div>
+                  {onRefreshStatus && (
+                    <button
+                      type="button"
+                      onClick={onRefreshStatus}
+                      disabled={refreshing}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
+                      <span>تحديث الحالة</span>
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            if (ext && ext.ok && ageMin !== null && ageMin <= 5) {
+              return (
+                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-start gap-2 text-emerald-200">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-bold">المجدول التلقائي الخارجي متصل ويعمل</div>
+                      <div className="text-emerald-300/85 mt-0.5">
+                        آخر استدعاء من cron-job.org: {formatIsoDateAr(ext.at)} (منذ {ageMin} دقيقة)
+                      </div>
+                    </div>
+                  </div>
+                  {onRefreshStatus && (
+                    <button
+                      type="button"
+                      onClick={onRefreshStatus}
+                      disabled={refreshing}
+                      className="min-h-[30px] px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
+                      <span>تحديث الحالة</span>
+                    </button>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-start gap-2 text-amber-200">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">
+                      {ext
+                        ? `توقف الاتصال التلقائي منذ ${ageMin} دقيقة`
+                        : "لم يصل أي استدعاء تلقائي من cron-job.org حتى الآن"}
+                    </div>
+                    <div className="text-amber-300/90 mt-0.5 leading-relaxed">
+                      {ext
+                        ? `آخر اتصال مسجّل: ${formatIsoDateAr(ext.at)} — تأكد أن المهمة مفعّلة في cron-job.org كل دقيقة.`
+                        : "الإرسال التلقائي في وقته يتطلب اتصال cron-job.org بهذا الرابط كل دقيقة (وتأكد من عدم حظر الرابط بواسطة Vercel Deployment Protection)."}
+                    </div>
+                  </div>
+                </div>
+                {onRefreshStatus && (
+                  <button
+                    type="button"
+                    onClick={onRefreshStatus}
+                    disabled={refreshing}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
+                    <span>تحقق الآن</span>
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {lastCronResult && (

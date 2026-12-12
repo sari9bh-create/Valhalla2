@@ -137,10 +137,12 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const [autoMatchedMsgColor, setAutoMatchedMsgColor] = useState<Record<string, boolean>>({});
   const debounceTimers = useRef<Record<string, number>>({});
 
-  // New message draft state (defaulting to today in Saudi time & next upcoming minute)
+  // New message draft state (defaulting to the Saudi day/minute of next upcoming minute)
   const [newTaskName, setNewTaskName] = useState("");
   const [newText, setNewText] = useState("");
-  const [newDays, setNewDays] = useState<number[]>(() => [getRiyadhNowParts(new Date()).dayOfWeek]);
+  const [newDays, setNewDays] = useState<number[]>(() => [
+    getRiyadhNowParts(new Date(Date.now() + 60000)).dayOfWeek
+  ]);
   const [newTimes, setNewTimes] = useState<string[]>(() => [
     getRiyadhNowParts(new Date(Date.now() + 60000)).hhmm
   ]);
@@ -566,9 +568,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             type="button"
             onClick={() => {
               if (!showAddForm) {
-                const todayRiyadh = getRiyadhNowParts(new Date());
                 const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 60000));
-                setNewDays([todayRiyadh.dayOfWeek]);
+                setNewDays([nextMinRiyadh.dayOfWeek]);
                 setNewTimes([nextMinRiyadh.hhmm]);
               }
               setShowAddForm((v) => !v);
