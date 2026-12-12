@@ -1,3 +1,4 @@
+import nodemailer from "nodemailer";
 import { formatTrilingualDiscordBody } from "./translator.js";
 
 const ALLOWED_DISCORD_HOSTS = new Set([
@@ -246,52 +247,64 @@ export async function dispatchMessageToChannels(
   };
 }
 
+function escapeHtml(val) {
+  return String(val || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export async function sendPasswordResetEmail({ toEmail, toName, username, code }) {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
+  const emailUser = String(process.env.EMAIL_USER || "").trim();
+  const emailPass = String(process.env.EMAIL_PASS || "").trim();
+
+  if (!emailUser || !emailPass) {
     return {
       ok: false,
       error:
-        "خدمة إرسال البريد الإلكتروني غير مفعّلة بعد (يتطلب إضافة متغير RESEND_API_KEY في Vercel). يمكن للـ Admin إعادة تعيين كلمة المرور مباشرة من لوحة التحكم."
+        "خدمة إرسال البريد الإلكتروني غير مفعّلة بعد (يتطلب إضافة متغيري EMAIL_USER و EMAIL_PASS في Vercel). يمكن للـ Admin إعادة تعيين كلمة المرور مباشرة من لوحة التحكم."
     };
   }
 
-  const fromEmail = process.env.EMAIL_FROM || "Valhalla Alerts <onboarding@resend.dev>";
+  const safeName = escapeHtml(toName || username);
+  const safeUsername = escapeHtml(username);
+  const safeCode = escapeHtml(code);
+
   const html = `
     <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; background: #0B0F17; color: #F1F5F9; border-radius: 12px;">
       <h2 style="color: #818CF8;">استعادة بيانات الدخول — إدارة تنبيهات Valhalla</h2>
-      <p>مرحباً ${toName || username}،</p>
-      <p>اسم المستخدم الخاص بك: <strong>${username}</strong></p>
+      <p>مرحباً ${safeName}،</p>
+      <p>اسم المستخدم الخاص بك: <strong>${safeUsername}</strong></p>
       <p>رمز التحقق لإعادة تعيين كلمة المرور (صالح لمدة 15 دقيقة):</p>
       <div style="font-size: 24px; font-weight: bold; letter-spacing: 4px; background: #121826; padding: 12px 20px; display: inline-block; border-radius: 8px; color: #34D399;">
-        ${code}
+        ${safeCode}
       </div>
     </div>
   `;
 
   try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey.trim()}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [toEmail],
-        subject: "رمز استعادة كلمة المرور — إدارة تنبيهات Valhalla",
-        html
-      })
+    const transporter = nodemailer.createTransport({
+      service: "gmail",
+      auth: {
+        user: emailUser,
+        pass: emailPass
+      }
     });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => "");
-      return { ok: false, error: `تعذر إرسال البريد (${res.status}): ${txt}` };
-    }
+
+    await transporter.sendMail({
+      from: `"إدارة تنبيهات Valhalla" <${emailUser}>`,
+      to: toEmail,
+      subject: "رمز استعادة كلمة المرور — إدارة تنبيهات Valhalla",
+      html
+    });
+
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
-      error: `خطأ أثناء إرسال البريد: ${err instanceof Error ? err.message : String(err)}`
+      error: `تعذر إرسال البريد عبر Gmail SMTP: ${err instanceof Error ? err.message : String(err)}`
     };
   }
 }
