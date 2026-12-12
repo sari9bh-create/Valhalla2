@@ -22,20 +22,28 @@ export const DAY_SHORT_AR: Record<number, string> = {
 
 export const COLOR_PRESETS = [
   "#E74C3C",
+  "#EF4444",
+  "#F97316",
   "#E67E22",
+  "#F59E0B",
   "#F1C40F",
+  "#84CC16",
   "#2ECC71",
+  "#10B981",
   "#1ABC9C",
+  "#14B8A6",
   "#06B6D4",
+  "#0EA5E9",
   "#3498DB",
+  "#3B82F6",
   "#5865F2",
   "#6366F1",
   "#8B5CF6",
-  "#9B59B6",
+  "#A855F7",
   "#D946EF",
+  "#EC4899",
   "#FF4D6D",
   "#F43F5E",
-  "#FB7185",
   "#94A3B8"
 ];
 
@@ -308,3 +316,86 @@ export function formatIsoDateAr(iso: string): string {
     return formatTime12HourAr(getRiyadhNowParts(d).hhmm);
   }
 }
+
+export async function extractDominantHexFromImage(imageSrc: string): Promise<string | null> {
+  const src = String(imageSrc || "").trim();
+  if (!src) return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (!src.startsWith("data:")) {
+      img.crossOrigin = "anonymous";
+    }
+    img.onload = () => {
+      try {
+        const size = 28;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        const { data } = ctx.getImageData(0, 0, size, size);
+
+        // Bucket colors & weight by saturation so vibrant subject colors beat dark/white borders
+        const buckets = new Map<string, { r: number; g: number; b: number; score: number; count: number }>();
+
+        for (let i = 0; i < data.length; i += 4) {
+          const a = data[i + 3];
+          if (a < 100) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+
+          const max = Math.max(r, g, b);
+          const min = Math.min(r, g, b);
+          const delta = max - min;
+          const sat = max === 0 ? 0 : delta / max;
+          const lum = (max + min) / 510;
+
+          // Ignore near-black / near-white unless no vibrant colors exist
+          const weight =
+            lum < 0.08 || lum > 0.94
+              ? 0.08
+              : 0.25 + sat * 2.8;
+
+          const key = `${r >> 5}-${g >> 5}-${b >> 5}`;
+          const prev = buckets.get(key) || { r: 0, g: 0, b: 0, score: 0, count: 0 };
+          prev.r += r * weight;
+          prev.g += g * weight;
+          prev.b += b * weight;
+          prev.score += weight;
+          prev.count += 1;
+          buckets.set(key, prev);
+        }
+
+        let best: { r: number; g: number; b: number; score: number } | null = null;
+        for (const bucket of buckets.values()) {
+          if (!best || bucket.score > best.score) {
+            best = bucket;
+          }
+        }
+
+        if (!best || best.score <= 0) {
+          resolve(null);
+          return;
+        }
+
+        const rOut = Math.max(0, Math.min(255, Math.round(best.r / best.score)));
+        const gOut = Math.max(0, Math.min(255, Math.round(best.g / best.score)));
+        const bOut = Math.max(0, Math.min(255, Math.round(best.b / best.score)));
+
+        const toHex = (v: number) => v.toString(16).padStart(2, "0").toUpperCase();
+        resolve(`#${toHex(rOut)}${toHex(gOut)}${toHex(bOut)}`);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
