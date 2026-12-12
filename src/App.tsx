@@ -26,6 +26,7 @@ import {
   AllianceHeartConfig,
   AppConfig,
   ChannelConfig,
+  CronPingStatus,
   CronResponse,
   GollionMessage,
   SectionConfig,
@@ -140,6 +141,7 @@ export default function App() {
   const [drawingHeart, setDrawingHeart] = useState(false);
   const [runningCron, setRunningCron] = useState(false);
   const [lastCronResult, setLastCronResult] = useState<CronResponse | null>(null);
+  const [cronPing, setCronPing] = useState<CronPingStatus | null>(null);
   const [testingSendId, setTestingSendId] = useState<string | null>(null);
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
@@ -189,6 +191,7 @@ export default function App() {
           setConfig(data.config);
           setSavedConfig(data.config);
           setStorageMode(data.storageMode || "local");
+          setCronPing(data.cronPing || null);
           setDirtyMessageIds(new Set());
         }
       } catch {
@@ -231,6 +234,7 @@ export default function App() {
       setConfig(data.config);
       setSavedConfig(data.config);
       setStorageMode(data.storageMode || "local");
+      setCronPing(data.cronPing || null);
       setDirtyMessageIds(new Set());
       setMainTab("sections");
     } catch {
@@ -257,6 +261,7 @@ export default function App() {
     setDirtyMessageIds(new Set());
     setLoginError(null);
     setLastCronResult(null);
+    setCronPing(null);
   };
 
   const persistConfig = async (
@@ -477,6 +482,7 @@ export default function App() {
       if (res.ok && data?.ok && data?.config) {
         setConfig(data.config);
         setSavedConfig(data.config);
+        setCronPing(data.cronPing || null);
         setDirtyMessageIds(new Set());
         showToast("success", "تم تحديث البيانات من قاعدة البيانات.");
       }
@@ -726,6 +732,9 @@ export default function App() {
       });
       const data: CronResponse = await res.json();
       setLastCronResult(data);
+      if (data.cronPing !== undefined) {
+        setCronPing(data.cronPing);
+      }
       if (data.config) {
         setConfig(data.config);
         setSavedConfig(data.config);
@@ -1210,6 +1219,9 @@ export default function App() {
               onRunCron={handleRunCron}
               runningCron={runningCron}
               lastCronResult={lastCronResult}
+              cronPing={cronPing}
+              onRefreshStatus={executeRefreshFromServer}
+              refreshing={refreshing}
               onSelectSection={(secId) => {
                 setActiveSectionId(secId);
                 setMainTab("sections");

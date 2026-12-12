@@ -130,6 +130,22 @@ export interface CronLogEntry {
   error: string | null;
 }
 
+export interface CronPingEntry {
+  at: string;
+  ok: boolean;
+  status: number;
+  source: "external" | "manual";
+  sentCount?: number;
+  errorCount?: number;
+  riyadhHhmm?: string;
+  error?: string | null;
+}
+
+export interface CronPingStatus {
+  external: CronPingEntry | null;
+  manual: CronPingEntry | null;
+}
+
 export interface CronResponse {
   ok: boolean;
   storageMode: string;
@@ -137,6 +153,7 @@ export interface CronResponse {
   sentCount: number;
   errorCount: number;
   logs: CronLogEntry[];
+  cronPing?: CronPingStatus;
   riyadh?: {
     dayOfWeek: number;
     hhmm: string;
