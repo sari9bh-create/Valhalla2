@@ -23,8 +23,8 @@ import {
   parseBulkNames,
   reorderSentMessages
 } from "./scheduler.js";
-import { sanitizeConfigForClient } from "./storage.js";
-import { detectLanguage, formatTrilingualDiscordBody } from "./translator.js";
+import { getCronPing, mergeWithDefaults, sanitizeConfigForClient, saveCronPing } from "./storage.js";
+import { detectLanguage, formatTrilingualDiscordBody, hasCompleteTranslations } from "./translator.js";
 
 test("getRiyadhParts converts timestamp exclusively to Asia/Riyadh (UTC+3) and 12h formatting", () => {
   const d = new Date("2026-12-09T03:00:00Z"); // 06:00 Riyadh (Wednesday)
@@ -78,6 +78,17 @@ test("evaluateCronTick triggers weekly and gollion messages accurately and respe
   };
   const tick3 = evaluateCronTick(disabledSection, mon0300);
   assert.equal(tick3.dueWeekly.some((x) => x.msg.id === "m2"), false);
+
+  // If external cron ticks 1 minute late (e.g. 03:01 due to jitter), m2 (03:00) is still caught once
+  const mon0301 = new Date("2026-12-14T03:01:00+03:00");
+  const tickJitter = evaluateCronTick(DEFAULT_CONFIG, mon0301);
+  assert.ok(tickJitter.dueWeekly.some((x) => x.msg.id === "m2"));
+  assert.ok(tickJitter.dueWeekly.some((x) => x.msg.id === "m3"));
+
+  // Once m2 has dedupeKey logged, 03:01 will NOT re-send m2
+  const tickJitterDeduped = evaluateCronTick(withSent, mon0301);
+  assert.equal(tickJitterDeduped.dueWeekly.some((x) => x.msg.id === "m2"), false);
+  assert.ok(tickJitterDeduped.dueWeekly.some((x) => x.msg.id === "m3"));
 });
 
 test("reorderSentMessages updates nextSendAt and moves sent message to the bottom of the list", () => {
@@ -189,6 +200,38 @@ test("formatTrilingualDiscordBody strictly orders Arabic -> ------ -> English ->
   const expected =
     "عنوان عربي\n\nنص عربي\n\n\n------\n\nEnglish Title\n\nEnglish Body\n\n------\n\nРусский заголовок\n\nРусский текст";
   assert.equal(formatted, expected);
+
+  // All default messages must have complete non-duplicate trilingual translations
+  for (const m of [...DEFAULT_CONFIG.gollionMessages, ...DEFAULT_CONFIG.weeklyMessages]) {
+    assert.equal(hasCompleteTranslations(m), true, `Default message ${m.id} incomplete`);
+  }
+
+  // Duplicate Arabic copied into EN/RU must be flagged as incomplete so server translates it
+  assert.equal(
+    hasCompleteTranslations({
+      translations: {
+        ar: { title: "تذكير", text: "مرحباً بالجميع" },
+        en: { title: "تذكير", text: "مرحباً بالجميع" },
+        ru: { title: "تذكير", text: "مرحباً بالجميع" }
+      }
+    }),
+    false
+  );
+
+  // Legacy custom message without translations must remain marked incomplete after mergeWithDefaults
+  const mergedCustom = mergeWithDefaults({
+    weeklyMessages: [
+      {
+        id: "custom_legacy_1",
+        taskName: "مهمة مخصصة",
+        text: "رسالة عربية جديدة",
+        days: [1],
+        times: ["10:00"],
+        channel: "siege"
+      }
+    ]
+  });
+  assert.equal(hasCompleteTranslations(mergedCustom.weeklyMessages[0]), false);
 });
 
 test("Discord card images fall back to Admin confirmed default images when member clears card image", () => {
@@ -271,3 +314,32 @@ test("Multi-user auth supports username or email login and hides personal users 
   assert.equal(channels.length, 1);
   assert.equal(channels[0].id, "ch_arcadia");
 });
+
+test("saveCronPing and getCronPing persist external and manual diagnostics cleanly", async () => {
+  const samplePing = {
+    external: {
+      at: "2026-12-12T21:51:00.000Z",
+      ok: true,
+      status: 200,
+      source: "external" as const,
+      sentCount: 1,
+      errorCount: 0,
+      riyadhHhmm: "00:51",
+      error: null
+    },
+    manual: {
+      at: "2026-12-12T21:52:00.000Z",
+      ok: true,
+      status: 200,
+      source: "manual" as const,
+      sentCount: 0,
+      errorCount: 0,
+      riyadhHhmm: "00:52",
+      error: null
+    }
+  };
+  await saveCronPing(samplePing);
+  const loaded = await getCronPing();
+  assert.deepEqual(loaded, samplePing);
+});
+

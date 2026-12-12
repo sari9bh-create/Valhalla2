@@ -4,11 +4,14 @@ import { DEFAULT_CONFIG, DEFAULT_USERS } from "./defaultConfig.js";
 import { RIYADH_OFFSET_MS } from "./scheduler.js";
 
 const CONFIG_KEY = "alliance_discord_dashboard:config:v1";
+const CRON_PING_KEY = "alliance_discord_dashboard:cron_ping:v1";
 const SESSION_PREFIX = "alliance_discord_dashboard:session:";
 const RESET_PREFIX = "alliance_discord_dashboard:reset:";
 const LOCAL_DB_PATH = path.resolve(process.cwd(), ".data", "alliance-config.json");
+const LOCAL_CRON_PING_PATH = path.resolve(process.cwd(), ".data", "cron-ping.json");
 
 let memoryStore = null;
+let memoryCronPing = null;
 const memorySessions = new Map();
 const memoryResets = new Map();
 
@@ -86,19 +89,24 @@ function migrateMessage(rawMsg, defaultMsg, sectionColor, anchorDateStr, isGolli
   const baseBody = msg.text || defaultMsg?.text || "";
   const rawTr = rawMsg?.translations;
   const defTr = defaultMsg?.translations;
+  const sample = `${baseTitle}\n${baseBody}`;
+  const detectedLang =
+    msg.sourceLang ||
+    (/[\u0600-\u06FF]/.test(sample) ? "ar" : /[\u0400-\u04FF]/.test(sample) ? "ru" : "en");
 
+  msg.sourceLang = detectedLang;
   msg.translations = {
     ar: {
-      title: rawTr?.ar?.title || (msg.sourceLang === "ar" ? baseTitle : defTr?.ar?.title || baseTitle),
-      text: rawTr?.ar?.text || (msg.sourceLang === "ar" ? baseBody : defTr?.ar?.text || baseBody)
+      title: rawTr?.ar?.title || defTr?.ar?.title || (detectedLang === "ar" ? baseTitle : ""),
+      text: rawTr?.ar?.text || defTr?.ar?.text || (detectedLang === "ar" ? baseBody : "")
     },
     en: {
-      title: rawTr?.en?.title || defTr?.en?.title || baseTitle,
-      text: rawTr?.en?.text || defTr?.en?.text || baseBody
+      title: rawTr?.en?.title || defTr?.en?.title || (detectedLang === "en" ? baseTitle : ""),
+      text: rawTr?.en?.text || defTr?.en?.text || (detectedLang === "en" ? baseBody : "")
     },
     ru: {
-      title: rawTr?.ru?.title || defTr?.ru?.title || baseTitle,
-      text: rawTr?.ru?.text || defTr?.ru?.text || baseBody
+      title: rawTr?.ru?.title || defTr?.ru?.title || (detectedLang === "ru" ? baseTitle : ""),
+      text: rawTr?.ru?.text || defTr?.ru?.text || (detectedLang === "ru" ? baseBody : "")
     }
   };
 
@@ -406,4 +414,48 @@ export async function deleteResetRecord(userId) {
     return;
   }
   memoryResets.delete(userId);
+}
+
+export async function getCronPing() {
+  try {
+    const creds = getRedisCredentials();
+    if (creds) {
+      const res = await redisFetch(creds, ["GET", CRON_PING_KEY]);
+      if (!res || !res.result) return null;
+      return typeof res.result === "string" ? JSON.parse(res.result) : res.result;
+    }
+    if (fs.existsSync(LOCAL_CRON_PING_PATH)) {
+      const raw = fs.readFileSync(LOCAL_CRON_PING_PATH, "utf8");
+      memoryCronPing = JSON.parse(raw);
+      return clone(memoryCronPing);
+    }
+    return memoryCronPing ? clone(memoryCronPing) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCronPing(ping) {
+  try {
+    const normalized = ping && typeof ping === "object" ? ping : null;
+    if (!normalized) return null;
+    const creds = getRedisCredentials();
+    if (creds) {
+      await redisFetch(creds, ["SET", CRON_PING_KEY, JSON.stringify(normalized)]);
+      return normalized;
+    }
+    memoryCronPing = clone(normalized);
+    try {
+      const dir = path.dirname(LOCAL_CRON_PING_PATH);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(LOCAL_CRON_PING_PATH, JSON.stringify(normalized, null, 2), "utf8");
+    } catch {
+      // ignore read-only fs
+    }
+    return clone(memoryCronPing);
+  } catch {
+    return null;
+  }
 }
