@@ -153,22 +153,26 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   // Auto-translate new message draft with debounce
   useEffect(() => {
     if (!showAddForm) return;
+    setNewTranslations(null);
     if (!newTaskName.trim() && !newText.trim()) {
-      setNewTranslations(null);
       return;
     }
+    let cancelled = false;
     const handle = window.setTimeout(async () => {
       setNewTranslating(true);
       try {
         const res = await onTranslate({ title: newTaskName, text: newText });
-        if (res?.translations) {
+        if (!cancelled && res?.translations) {
           setNewTranslations(res.translations);
         }
       } finally {
-        setNewTranslating(false);
+        if (!cancelled) setNewTranslating(false);
       }
     }, 650);
-    return () => clearTimeout(handle);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
   }, [newTaskName, newText, showAddForm]);
 
   const filteredMessages = useMemo(() => {
@@ -363,6 +367,27 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       section.id === "events" ||
       section.id === "turbo" ||
       newTaskName.includes("الزعيم مجموعة");
+    const detectedFallback: "ar" | "en" | "ru" = /[\u0600-\u06FF]/.test(
+      `${newTaskName}\n${newText}`
+    )
+      ? "ar"
+      : /[\u0400-\u04FF]/.test(`${newTaskName}\n${newText}`)
+      ? "ru"
+      : "en";
+    const fallbackTranslations: TrilingualTranslations = {
+      ar:
+        detectedFallback === "ar"
+          ? { title: newTaskName.trim(), text: newText.trim() }
+          : { title: "", text: "" },
+      en:
+        detectedFallback === "en"
+          ? { title: newTaskName.trim(), text: newText.trim() }
+          : { title: "", text: "" },
+      ru:
+        detectedFallback === "ru"
+          ? { title: newTaskName.trim(), text: newText.trim() }
+          : { title: "", text: "" }
+    };
 
     if (isGollion) {
       const msg: GollionMessage = {
@@ -379,12 +404,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         defaultImage: "",
         defaultImagesConfirmed: false,
         text: newText.trim(),
-        sourceLang: detectedLang,
-        translations: finalTr || {
-          ar: { title: newTaskName.trim(), text: newText.trim() },
-          en: { title: newTaskName.trim(), text: newText.trim() },
-          ru: { title: newTaskName.trim(), text: newText.trim() }
-        }
+        sourceLang: finalTr ? detectedLang : detectedFallback,
+        needsTranslation: !finalTr,
+        translations: finalTr || fallbackTranslations
       };
       onUpdateConfig(
         (prev) => ({ ...prev, gollionMessages: [...prev.gollionMessages, msg] }),
@@ -406,12 +428,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         defaultImage: "",
         defaultImagesConfirmed: false,
         text: newText.trim(),
-        sourceLang: detectedLang,
-        translations: finalTr || {
-          ar: { title: newTaskName.trim(), text: newText.trim() },
-          en: { title: newTaskName.trim(), text: newText.trim() },
-          ru: { title: newTaskName.trim(), text: newText.trim() }
-        }
+        sourceLang: finalTr ? detectedLang : detectedFallback,
+        needsTranslation: !finalTr,
+        translations: finalTr || fallbackTranslations
       };
       onUpdateConfig(
         (prev) => ({ ...prev, weeklyMessages: [...prev.weeklyMessages, msg] }),
@@ -1333,12 +1352,12 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             value={msg.translations?.[langTab]?.title || ""}
                             onChange={(e) => {
                               const nextTr: TrilingualTranslations = {
-                                ar: msg.translations?.ar || { title: msg.taskName, text: msg.text },
-                                en: msg.translations?.en || { title: msg.taskName, text: msg.text },
-                                ru: msg.translations?.ru || { title: msg.taskName, text: msg.text },
+                                ar: msg.translations?.ar || { title: "", text: "" },
+                                en: msg.translations?.en || { title: "", text: "" },
+                                ru: msg.translations?.ru || { title: "", text: "" },
                                 [langTab]: {
                                   title: e.target.value,
-                                  text: msg.translations?.[langTab]?.text || msg.text
+                                  text: msg.translations?.[langTab]?.text || ""
                                 }
                               };
                               if (isGollion) handleUpdateGollionMsg(msg.id, { translations: nextTr });
@@ -1353,11 +1372,11 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             value={msg.translations?.[langTab]?.text || ""}
                             onChange={(e) => {
                               const nextTr: TrilingualTranslations = {
-                                ar: msg.translations?.ar || { title: msg.taskName, text: msg.text },
-                                en: msg.translations?.en || { title: msg.taskName, text: msg.text },
-                                ru: msg.translations?.ru || { title: msg.taskName, text: msg.text },
+                                ar: msg.translations?.ar || { title: "", text: "" },
+                                en: msg.translations?.en || { title: "", text: "" },
+                                ru: msg.translations?.ru || { title: "", text: "" },
                                 [langTab]: {
-                                  title: msg.translations?.[langTab]?.title || msg.taskName,
+                                  title: msg.translations?.[langTab]?.title || "",
                                   text: e.target.value
                                 }
                               };
