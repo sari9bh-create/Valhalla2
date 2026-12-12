@@ -1,12 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   CalendarClock,
   CheckCircle2,
   Hash,
   Layers,
   LogOut,
   Plus,
+  RefreshCw,
   Save,
   Settings,
   Shield,
@@ -15,21 +17,26 @@ import {
 } from "lucide-react";
 import { AccountSettingsView } from "./components/AccountSettingsView";
 import { AllianceHeartView } from "./components/AllianceHeartView";
+import { ColorPickerField } from "./components/ColorPickerField";
 import { DiscordChannelsView } from "./components/DiscordChannelsView";
 import { LoginScreen } from "./components/LoginScreen";
-import { MessagesSectionView } from "./components/MessagesSectionView";
+import { MessagesSectionView, UpdateConfigOptions } from "./components/MessagesSectionView";
 import { ScheduleOverviewView } from "./components/ScheduleOverviewView";
 import {
   AllianceHeartConfig,
   AppConfig,
   ChannelConfig,
   CronResponse,
+  GollionMessage,
   SectionConfig,
-  TrilingualTranslations
+  TrilingualTranslations,
+  WeeklyMessage
 } from "./types";
 import {
   COLOR_PRESETS,
+  DAY_SHORT_AR,
   colorNumberToHex,
+  formatTime12HourCompact,
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "./utils/clientHelpers";
@@ -41,16 +48,87 @@ interface ToastState {
   message: string;
 }
 
+type PendingNavigationAction =
+  | { type: "tab"; tab: MainTab }
+  | { type: "section"; sectionId: string }
+  | { type: "refresh" }
+  | { type: "logout" };
+
+interface UnsavedMessageSummary {
+  id: string;
+  taskName: string;
+  changes: string[];
+}
+
+function describeMessageDiff(
+  orig: (WeeklyMessage | GollionMessage) | undefined,
+  curr: WeeklyMessage | GollionMessage
+): string[] {
+  if (!orig) return ["تعديل بيانات الرسالة"];
+  const changes: string[] = [];
+  if (orig.taskName !== curr.taskName) {
+    changes.push(`العنوان: «${curr.taskName}»`);
+  }
+  if (orig.text !== curr.text) {
+    changes.push("تعديل نص الرسالة");
+  } else if (JSON.stringify(orig.translations) !== JSON.stringify(curr.translations)) {
+    changes.push("تعديل الترجمات");
+  }
+  if (JSON.stringify(orig.times) !== JSON.stringify(curr.times)) {
+    changes.push(`وقت الإرسال: ${(curr.times || []).map(formatTime12HourCompact).join("، ")}`);
+  }
+  if ("days" in orig && "days" in curr) {
+    if (JSON.stringify(orig.days) !== JSON.stringify(curr.days)) {
+      changes.push(`الأيام: ${curr.days.map((d) => DAY_SHORT_AR[d]).join("، ")}`);
+    }
+  }
+  if ("cycleDay" in orig && "cycleDay" in curr && orig.cycleDay !== curr.cycleDay) {
+    changes.push(`يوم الدورة: اليوم ${curr.cycleDay}`);
+  }
+  if ((orig.color ?? null) !== (curr.color ?? null)) {
+    changes.push(`لون البطاقة: ${colorNumberToHex(curr.color)}`);
+  }
+  if (orig.thumbnail !== curr.thumbnail || orig.image !== curr.image) {
+    changes.push("تغيير صورة البطاقة");
+  }
+  if (orig.channel !== curr.channel) {
+    changes.push("تغيير القسم المخصص");
+  }
+  if (changes.length === 0) {
+    changes.push("تعديل إعدادات الرسالة");
+  }
+  return changes;
+}
+
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [savedConfig, setSavedConfig] = useState<AppConfig | null>(null);
   const [storageMode, setStorageMode] = useState<string>("local");
-  const [dirty, setDirty] = useState(false);
+  const [dirtyMessageIds, setDirtyMessageIds] = useState<Set<string>>(() => new Set());
+
+  const configRef = useRef<AppConfig | null>(null);
+  const savedConfigRef = useRef<AppConfig | null>(null);
+  const dirtyIdsRef = useRef<Set<string>>(new Set());
+  const autoSaveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  useEffect(() => {
+    savedConfigRef.current = savedConfig;
+  }, [savedConfig]);
+
+  useEffect(() => {
+    dirtyIdsRef.current = dirtyMessageIds;
+  }, [dirtyMessageIds]);
 
   const [checkingSession, setCheckingSession] = useState(true);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [drawingHeart, setDrawingHeart] = useState(false);
   const [runningCron, setRunningCron] = useState(false);
   const [lastCronResult, setLastCronResult] = useState<CronResponse | null>(null);
@@ -60,6 +138,7 @@ export default function App() {
   const [mainTab, setMainTab] = useState<MainTab>("sections");
   const [activeSectionId, setActiveSectionId] = useState<string>("arcadia");
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [pendingNav, setPendingNav] = useState<PendingNavigationAction | null>(null);
 
   // Add New Section Modal
   const [showNewSectionModal, setShowNewSectionModal] = useState(false);
@@ -71,8 +150,20 @@ export default function App() {
     setToast({ type, message });
     window.setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
-    }, 5000);
+    }, 4500);
   };
+
+  // Warn browser on page reload/close if there are unsaved message edits
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirtyIdsRef.current.size > 0) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
 
   // Restore saved HttpOnly cookie session ("حفظ بياناتي") on startup
   useEffect(() => {
@@ -83,22 +174,19 @@ export default function App() {
           method: "GET",
           credentials: "include"
         });
-        if (!res.ok) {
-          return;
-        }
+        if (!res.ok) return;
         const data = await res.json();
         if (!cancelled && data?.ok && data?.authenticated !== false && data?.config && data?.token) {
           setToken(data.token);
           setConfig(data.config);
+          setSavedConfig(data.config);
           setStorageMode(data.storageMode || "local");
-          setDirty(false);
+          setDirtyMessageIds(new Set());
         }
       } catch {
         // Not logged in yet
       } finally {
-        if (!cancelled) {
-          setCheckingSession(false);
-        }
+        if (!cancelled) setCheckingSession(false);
       }
     })();
     return () => {
@@ -133,8 +221,9 @@ export default function App() {
       }
       setToken(data.token);
       setConfig(data.config);
+      setSavedConfig(data.config);
       setStorageMode(data.storageMode || "local");
-      setDirty(false);
+      setDirtyMessageIds(new Set());
       setMainTab("sections");
     } catch {
       setLoginError("تعذر الاتصال بالخادم. حاول مرة أخرى.");
@@ -143,7 +232,7 @@ export default function App() {
     }
   };
 
-  const handleLogout = async () => {
+  const executeLogout = async () => {
     try {
       await fetch("/api/config", {
         method: "POST",
@@ -156,39 +245,84 @@ export default function App() {
     }
     setToken(null);
     setConfig(null);
-    setDirty(false);
+    setSavedConfig(null);
+    setDirtyMessageIds(new Set());
     setLoginError(null);
     setLastCronResult(null);
   };
 
-  const updateConfigLocal = (updater: (prev: AppConfig) => AppConfig) => {
-    setConfig((prev) => {
-      if (!prev) return prev;
-      return updater(prev);
-    });
-    setDirty(true);
-  };
-
-  const persistConfig = async (targetConfig: AppConfig, silentSuccess = false) => {
+  const persistConfig = async (
+    targetConfig: AppConfig,
+    {
+      silentSuccess = false,
+      successMessage = "تم حفظ التغييرات في قاعدة البيانات بنجاح.",
+      preserveDirtyMessages = false
+    }: {
+      silentSuccess?: boolean;
+      successMessage?: string;
+      preserveDirtyMessages?: boolean;
+    } = {}
+  ) => {
     if (!token) return false;
     setSaving(true);
     try {
+      let payloadToSave = targetConfig;
+      const currentDirtyIds = dirtyIdsRef.current;
+      const baseSaved = savedConfigRef.current;
+
+      // If auto-saving a non-message setting while some messages have unconfirmed edits,
+      // keep those unconfirmed message edits local until user clicks Save or confirms!
+      if (preserveDirtyMessages && currentDirtyIds.size > 0 && baseSaved) {
+        const savedWeeklyById = new Map(baseSaved.weeklyMessages.map((m) => [m.id, m]));
+        const savedGollionById = new Map(baseSaved.gollionMessages.map((m) => [m.id, m]));
+        payloadToSave = {
+          ...targetConfig,
+          weeklyMessages: targetConfig.weeklyMessages.map((m) =>
+            currentDirtyIds.has(m.id) ? savedWeeklyById.get(m.id) || m : m
+          ),
+          gollionMessages: targetConfig.gollionMessages.map((m) =>
+            currentDirtyIds.has(m.id) ? savedGollionById.get(m.id) || m : m
+          )
+        };
+      }
+
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
         headers: authHeaders(),
-        body: JSON.stringify({ action: "save_config", config: targetConfig })
+        body: JSON.stringify({ action: "save_config", config: payloadToSave })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         showToast("error", data.error || "تعذر حفظ الإعدادات.");
         return false;
       }
-      setConfig(data.config);
+
+      setSavedConfig(data.config);
       setStorageMode(data.storageMode || storageMode);
-      setDirty(false);
+
+      if (preserveDirtyMessages && currentDirtyIds.size > 0) {
+        const curLocal = configRef.current;
+        if (curLocal) {
+          const localWeeklyById = new Map(curLocal.weeklyMessages.map((m) => [m.id, m]));
+          const localGollionById = new Map(curLocal.gollionMessages.map((m) => [m.id, m]));
+          setConfig({
+            ...data.config,
+            weeklyMessages: (data.config.weeklyMessages as WeeklyMessage[]).map((m) =>
+              currentDirtyIds.has(m.id) ? localWeeklyById.get(m.id) || m : m
+            ),
+            gollionMessages: (data.config.gollionMessages as GollionMessage[]).map((m) =>
+              currentDirtyIds.has(m.id) ? localGollionById.get(m.id) || m : m
+            )
+          });
+        }
+      } else {
+        setConfig(data.config);
+        setDirtyMessageIds(new Set());
+      }
+
       if (!silentSuccess) {
-        showToast("success", "تم حفظ جميع التغييرات والترجمات في قاعدة البيانات بنجاح.");
+        showToast("success", successMessage);
       }
       return true;
     } catch {
@@ -199,10 +333,136 @@ export default function App() {
     }
   };
 
-  const handleSaveAll = async () => {
-    if (!config) return;
-    await persistConfig(config);
+  const scheduleAutoSave = (immediate = false) => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const delay = immediate ? 120 : 650;
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      if (configRef.current) {
+        persistConfig(configRef.current, {
+          silentSuccess: true,
+          preserveDirtyMessages: true
+        });
+      }
+    }, delay);
   };
+
+  const updateConfigLocal = (
+    updater: (prev: AppConfig) => AppConfig,
+    options: UpdateConfigOptions = {}
+  ) => {
+    setConfig((prev) => {
+      if (!prev) return prev;
+      const next = updater(prev);
+      configRef.current = next;
+      return next;
+    });
+
+    if (options.dirtyMessageId) {
+      const msgId = options.dirtyMessageId;
+      setDirtyMessageIds((prev) => {
+        const nextSet = new Set(prev);
+        nextSet.add(msgId);
+        dirtyIdsRef.current = nextSet;
+        return nextSet;
+      });
+    } else if (options.autoSaveImmediate) {
+      scheduleAutoSave(true);
+    } else {
+      scheduleAutoSave(false);
+    }
+  };
+
+  const handleSaveMessage = async (msgId: string) => {
+    const cur = configRef.current;
+    if (!cur) return;
+    // Save all current edits cleanly (and specifically mark this message saved)
+    const ok = await persistConfig(cur, {
+      silentSuccess: false,
+      successMessage: "تم حفظ تعديلات الرسالة بنجاح.",
+      preserveDirtyMessages: false
+    });
+    if (ok) {
+      setDirtyMessageIds((prev) => {
+        const nextSet = new Set(prev);
+        nextSet.delete(msgId);
+        return nextSet;
+      });
+    }
+  };
+
+  const handleSaveAllDirtyMessages = async () => {
+    if (!configRef.current) return false;
+    return persistConfig(configRef.current, {
+      silentSuccess: false,
+      successMessage: "تم حفظ جميع التعديلات في قاعدة البيانات بنجاح.",
+      preserveDirtyMessages: false
+    });
+  };
+
+  const executeRefreshFromServer = async () => {
+    setRefreshing(true);
+    try {
+      const res = await fetch("/api/config", {
+        method: "GET",
+        credentials: "include",
+        headers: authHeaders()
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && data?.config) {
+        setConfig(data.config);
+        setSavedConfig(data.config);
+        setDirtyMessageIds(new Set());
+        showToast("success", "تم تحديث البيانات من قاعدة البيانات.");
+      }
+    } catch {
+      showToast("error", "تعذر تحديث البيانات من الخادم.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const runNavAction = async (action: PendingNavigationAction) => {
+    if (action.type === "tab") {
+      setMainTab(action.tab);
+    } else if (action.type === "section") {
+      setActiveSectionId(action.sectionId);
+    } else if (action.type === "refresh") {
+      await executeRefreshFromServer();
+    } else if (action.type === "logout") {
+      await executeLogout();
+    }
+  };
+
+  const guardedNavigate = (action: PendingNavigationAction) => {
+    if (dirtyIdsRef.current.size > 0) {
+      setPendingNav(action);
+      return;
+    }
+    void runNavAction(action);
+  };
+
+  const unsavedMessageSummaries = useMemo<UnsavedMessageSummary[]>(() => {
+    if (!config || dirtyMessageIds.size === 0) return [];
+    const origAll = new Map<string, WeeklyMessage | GollionMessage>([
+      ...(savedConfig?.weeklyMessages || []).map((m) => [m.id, m] as const),
+      ...(savedConfig?.gollionMessages || []).map((m) => [m.id, m] as const)
+    ]);
+    const curAll = [...config.weeklyMessages, ...config.gollionMessages];
+    const list: UnsavedMessageSummary[] = [];
+
+    for (const m of curAll) {
+      if (!dirtyMessageIds.has(m.id)) continue;
+      list.push({
+        id: m.id,
+        taskName: m.taskName,
+        changes: describeMessageDiff(origAll.get(m.id), m)
+      });
+    }
+    return list;
+  }, [config, savedConfig, dirtyMessageIds]);
 
   const handleTranslate = async (payload: {
     title: string;
@@ -233,33 +493,52 @@ export default function App() {
   };
 
   const handleUpdateSection = (sectionId: string, patch: Partial<SectionConfig>) => {
-    updateConfigLocal((prev) => ({
-      ...prev,
-      sections: {
-        ...prev.sections,
-        [sectionId]: {
-          ...prev.sections[sectionId],
-          ...patch
+    const isInstant =
+      patch.enabled !== undefined ||
+      patch.color !== undefined ||
+      patch.thumbnail !== undefined ||
+      patch.image !== undefined ||
+      patch.defaultImagesConfirmed !== undefined ||
+      patch.defaultThumbnail !== undefined ||
+      patch.defaultImage !== undefined;
+
+    updateConfigLocal(
+      (prev) => ({
+        ...prev,
+        sections: {
+          ...prev.sections,
+          [sectionId]: {
+            ...prev.sections[sectionId],
+            ...patch
+          }
         }
-      }
-    }));
+      }),
+      { autoSaveImmediate: isInstant }
+    );
   };
 
   const handleUpdateHeart = (patch: Partial<AllianceHeartConfig>) => {
-    updateConfigLocal((prev) => ({
-      ...prev,
-      allianceHeart: {
-        ...prev.allianceHeart,
-        ...patch
-      }
-    }));
+    const isInstant = patch.winTemplate === undefined && patch.translations === undefined;
+    updateConfigLocal(
+      (prev) => ({
+        ...prev,
+        allianceHeart: {
+          ...prev.allianceHeart,
+          ...patch
+        }
+      }),
+      { autoSaveImmediate: isInstant }
+    );
   };
 
   const handleUpdateChannels = (nextChannels: ChannelConfig[]) => {
-    updateConfigLocal((prev) => ({
-      ...prev,
-      channels: nextChannels
-    }));
+    updateConfigLocal(
+      (prev) => ({
+        ...prev,
+        channels: nextChannels
+      }),
+      { autoSaveImmediate: true }
+    );
   };
 
   const handleTestSend = async (payload: {
@@ -280,9 +559,6 @@ export default function App() {
     const key = payload.taskId || "section-top";
     setTestingSendId(key);
     try {
-      if (dirty) {
-        await persistConfig(config, true);
-      }
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
@@ -340,10 +616,7 @@ export default function App() {
     if (!token || !config) return;
     setDrawingHeart(true);
     try {
-      if (dirty) {
-        const savedOk = await persistConfig(config, true);
-        if (!savedOk) return;
-      }
+      await persistConfig(config, { silentSuccess: true, preserveDirtyMessages: true });
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
@@ -356,7 +629,7 @@ export default function App() {
         return;
       }
       setConfig(data.config);
-      setDirty(false);
+      setSavedConfig(data.config);
       if (sendToDiscord && data.discordError) {
         showToast(
           "error",
@@ -381,9 +654,6 @@ export default function App() {
     if (!token || !config) return null;
     setRunningCron(true);
     try {
-      if (dirty) {
-        await persistConfig(config, true);
-      }
       const res = await fetch("/api/cron", {
         method: "POST",
         credentials: "include",
@@ -393,7 +663,8 @@ export default function App() {
       setLastCronResult(data);
       if (data.config) {
         setConfig(data.config);
-        setDirty(false);
+        setSavedConfig(data.config);
+        setDirtyMessageIds(new Set());
       }
       if (data.errorCount > 0) {
         showToast("error", `اكتمل الفحص مع ${data.errorCount} أخطاء في إرسال Discord.`);
@@ -433,6 +704,7 @@ export default function App() {
       }
       setToken(data.token);
       setConfig(data.config);
+      setSavedConfig(data.config);
       showToast("success", "تم تحديث بيانات حسابك الشخصي بنجاح.");
       return true;
     } catch {
@@ -461,6 +733,7 @@ export default function App() {
         return false;
       }
       setConfig(data.config);
+      setSavedConfig(data.config);
       showToast("success", `تم إنشاء حساب «${payload.name}» بنجاح. يمكنك نسخ بياناته وإرسالها له.`);
       return true;
     } catch {
@@ -491,6 +764,7 @@ export default function App() {
         return false;
       }
       setConfig(data.config);
+      setSavedConfig(data.config);
       showToast("success", "تم تحديث بيانات العضو بنجاح.");
       return true;
     } catch {
@@ -514,6 +788,7 @@ export default function App() {
         return false;
       }
       setConfig(data.config);
+      setSavedConfig(data.config);
       showToast("success", "تم حذف حساب العضو.");
       return true;
     } catch {
@@ -537,7 +812,8 @@ export default function App() {
         return;
       }
       setConfig(data.config);
-      setDirty(false);
+      setSavedConfig(data.config);
+      setDirtyMessageIds(new Set());
       showToast("success", "تمت استعادة الإعدادات الافتراضية بنجاح.");
     } catch {
       showToast("error", "تعذر استعادة الإعدادات الافتراضية.");
@@ -560,16 +836,19 @@ export default function App() {
       defaultImage: "",
       defaultImagesConfirmed: false
     };
-    updateConfigLocal((prev) => ({
-      ...prev,
-      sections: { ...prev.sections, [id]: newSec }
-    }));
+    updateConfigLocal(
+      (prev) => ({
+        ...prev,
+        sections: { ...prev.sections, [id]: newSec }
+      }),
+      { autoSaveImmediate: true }
+    );
     setNewSecName("");
     setNewSecTitle("");
     setShowNewSectionModal(false);
     setMainTab("sections");
     setActiveSectionId(id);
-    showToast("success", `تمت إضافة قسم «${newSec.name}». اضغط حفظ التغييرات لتثبيته في القاعدة.`);
+    showToast("success", `تمت إضافة قسم «${newSec.name}» وحفظه تلقائياً.`);
   };
 
   const isAdmin = config?.currentUser?.role === "admin";
@@ -639,7 +918,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setMainTab(item.id)}
+              onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
               className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
                 mainTab === item.id
                   ? "border-indigo-500 text-white font-semibold"
@@ -652,25 +931,39 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
+          {dirtyMessageIds.size > 0 ? (
+            <button
+              type="button"
+              onClick={handleSaveAllDirtyMessages}
+              disabled={saving}
+              className="min-h-[36px] px-3 sm:px-4 rounded-xl text-[11.5px] sm:text-[12.5px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>
+                {saving ? "جارٍ الحفظ..." : `حفظ تعديلات الرسائل (${dirtyMessageIds.size})`}
+              </span>
+            </button>
+          ) : (
+            <span className="min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-slate-900/90 text-emerald-300 border border-slate-800">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>{saving ? "جارٍ الحفظ..." : "محفوظ تلقائياً"}</span>
+            </span>
+          )}
+
           <button
             type="button"
-            onClick={handleSaveAll}
-            disabled={saving}
-            className={`min-h-[36px] px-3 sm:px-4 rounded-xl text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              dirty
-                ? "bg-indigo-600 hover:bg-indigo-500 text-white"
-                : "bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
-            }`}
+            onClick={() => guardedNavigate({ type: "refresh" })}
+            disabled={refreshing}
+            aria-label="تحديث البيانات"
+            title="تحديث البيانات"
+            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-[#121826] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
           >
-            <Save className="w-3.5 h-3.5" />
-            <span>
-              {saving ? "جارٍ الحفظ..." : dirty ? "حفظ التغييرات *" : "محفوظ"}
-            </span>
+            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
           </button>
 
           <button
             type="button"
-            onClick={handleLogout}
+            onClick={() => guardedNavigate({ type: "logout" })}
             aria-label="تسجيل الخروج"
             title="تسجيل الخروج"
             className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-[#121826] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-rose-300 flex items-center justify-center cursor-pointer transition-colors"
@@ -735,7 +1028,7 @@ export default function App() {
                     <button
                       key={sec.id}
                       type="button"
-                      onClick={() => setActiveSectionId(sec.id)}
+                      onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
                       className={`w-full text-right rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer ${
                         isActive
                           ? "bg-indigo-600/20 border border-indigo-500/40 text-white font-semibold"
@@ -772,7 +1065,7 @@ export default function App() {
                   <button
                     key={sec.id}
                     type="button"
-                    onClick={() => setActiveSectionId(sec.id)}
+                    onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
                     className={`min-h-[38px] px-3 rounded-xl border text-[11.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       isActive
                         ? "bg-indigo-600 border-indigo-500 text-white font-semibold"
@@ -819,6 +1112,9 @@ export default function App() {
                   section={activeSection}
                   config={config}
                   isAdmin={isAdmin}
+                  dirtyMessageIds={dirtyMessageIds}
+                  saving={saving}
+                  onSaveMessage={handleSaveMessage}
                   onUpdateSection={handleUpdateSection}
                   onUpdateConfig={updateConfigLocal}
                   onTranslate={handleTranslate}
@@ -892,7 +1188,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setMainTab(item.id)}
+              onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
               className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                 active ? "text-indigo-400" : "text-slate-400 hover:text-slate-200"
               }`}
@@ -903,6 +1199,105 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Unsaved Message Changes Confirmation Modal */}
+      {pendingNav && unsavedMessageSummaries.length > 0 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-modal-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-lg bg-[#121826] border border-amber-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 id="unsaved-modal-title" className="text-[14.5px] font-bold text-slate-100">
+                    تأكيد التغييرات غير المحفوظة
+                  </h2>
+                  <p className="text-[11.5px] text-slate-400 mt-0.5">
+                    لديك تعديلات على الرسائل التالية لم يتم حفظها بعد. هل تريد حفظها قبل المتابعة؟
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="إلغاء والبقاء"
+                onClick={() => setPendingNav(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto space-y-2 rounded-xl bg-[#0B0F17] border border-slate-800 p-3">
+              {unsavedMessageSummaries.map((item) => (
+                <div
+                  key={item.id}
+                  className="rounded-lg bg-[#121826] border border-slate-800 p-2.5 space-y-1"
+                >
+                  <div className="text-[12px] font-bold text-amber-200">{item.taskName}</div>
+                  <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-0.5">
+                    {item.changes.map((c, idx) => (
+                      <li key={idx}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingNav(null)}
+                className="min-h-[38px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11.5px] cursor-pointer"
+              >
+                البقاء للتعديل
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const action = pendingNav;
+                  setPendingNav(null);
+                  if (savedConfigRef.current) {
+                    setConfig(savedConfigRef.current);
+                    configRef.current = savedConfigRef.current;
+                  }
+                  setDirtyMessageIds(new Set());
+                  dirtyIdsRef.current = new Set();
+                  if (action) {
+                    await runNavAction(action);
+                  }
+                }}
+                className="min-h-[38px] px-3.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+              >
+                عدم الحفظ (تجاهل)
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  const action = pendingNav;
+                  const ok = await handleSaveAllDirtyMessages();
+                  if (ok) {
+                    setPendingNav(null);
+                    if (action && action.type !== "refresh") {
+                      await runNavAction(action);
+                    }
+                  }
+                }}
+                className="min-h-[38px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? "جارٍ الحفظ..." : "تأكيد وحفظ التغييرات"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add New Section Modal */}
       {showNewSectionModal && (
@@ -957,30 +1352,12 @@ export default function App() {
                 />
               </div>
 
-              <div>
-                <span className="block text-[11.5px] text-slate-300 mb-1.5">لون البطاقة</span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="color"
-                    aria-label="لون القسم الجديد"
-                    value={newSecColor}
-                    onChange={(e) => setNewSecColor(e.target.value)}
-                    className="w-10 h-9 rounded-lg bg-[#0B0F17] border border-slate-700 p-0.5 cursor-pointer"
-                  />
-                  {COLOR_PRESETS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-label={`اختيار لون ${c}`}
-                      onClick={() => setNewSecColor(c)}
-                      className={`w-6 h-6 rounded-md border cursor-pointer ${
-                        newSecColor === c ? "border-white scale-110" : "border-white/20"
-                      }`}
-                      style={{ backgroundColor: c }}
-                    />
-                  ))}
-                </div>
-              </div>
+              <ColorPickerField
+                label="لون البطاقة"
+                valueHex={newSecColor}
+                onChangeHex={setNewSecColor}
+                compact
+              />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
