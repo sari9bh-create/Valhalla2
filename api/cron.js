@@ -306,12 +306,62 @@ export default async function handler(req, res) {
 
     let finalConfig = config;
     if (changed) {
+      const latestConfig = await loadConfig();
+
+      let latestWeekly = (latestConfig.weeklyMessages || []).map((m) =>
+        translatedWeeklyMap.has(m.id) ? { ...m, translations: translatedWeeklyMap.get(m.id) } : m
+      );
+      if (sentWeeklyIds.size > 0) {
+        latestWeekly = reorderSentMessages(latestWeekly, sentWeeklyIds, latestConfig, now, false);
+      }
+
+      let latestGollion = (latestConfig.gollionMessages || []).map((m) =>
+        translatedGollionMap.has(m.id) ? { ...m, translations: translatedGollionMap.get(m.id) } : m
+      );
+      if (sentGollionIds.size > 0) {
+        latestGollion = reorderSentMessages(latestGollion, sentGollionIds, latestConfig, now, true);
+      }
+
+      let mergedHeart = latestConfig.allianceHeart || {};
+      if (heartResult?.type === "draw" && heartResult.winner) {
+        const { remainingPool } = drawRandomHeartWinner(
+          (latestConfig.allianceHeart?.pool || []).filter((n) => n !== heartResult.winner.name),
+          () => 0
+        );
+        // Preserve latest pool minus the drawn winner, plus any new winners list update
+        const latestPoolWithoutWinner = (latestConfig.allianceHeart?.pool || []).filter(
+          (n) => n !== heartResult.winner.name
+        );
+        mergedHeart = {
+          ...latestConfig.allianceHeart,
+          pool: latestPoolWithoutWinner.length > 0 || (latestConfig.allianceHeart?.pool || []).length > (config.allianceHeart?.pool || []).length
+            ? latestPoolWithoutWinner
+            : nextHeart.pool,
+          winners: [
+            heartResult.winner,
+            ...(Array.isArray(latestConfig.allianceHeart?.winners) ? latestConfig.allianceHeart.winners : [])
+          ].slice(0, 100),
+          lastDrawCycle: nextHeart.lastDrawCycle,
+          emptyCycleStartedAt:
+            (latestPoolWithoutWinner.length === 0 ? now.toISOString() : null),
+          lastEmptyAlertAt: null
+        };
+        void remainingPool;
+      } else if (heartResult?.type === "empty_alert") {
+        mergedHeart = {
+          ...latestConfig.allianceHeart,
+          lastDrawCycle: nextHeart.lastDrawCycle,
+          emptyCycleStartedAt: latestConfig.allianceHeart?.emptyCycleStartedAt || nextHeart.emptyCycleStartedAt,
+          lastEmptyAlertAt: nextHeart.lastEmptyAlertAt
+        };
+      }
+
       finalConfig = await saveConfig({
-        ...config,
-        weeklyMessages: nextWeeklyMessages,
-        gollionMessages: nextGollionMessages,
-        sentLog: pruneSentLog(nextSentLog),
-        allianceHeart: nextHeart
+        ...latestConfig,
+        weeklyMessages: latestWeekly,
+        gollionMessages: latestGollion,
+        sentLog: pruneSentLog({ ...(latestConfig.sentLog || {}), ...nextSentLog }),
+        allianceHeart: mergedHeart
       });
     }
 
