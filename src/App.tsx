@@ -111,6 +111,13 @@ export default function App() {
   const savedConfigRef = useRef<AppConfig | null>(null);
   const dirtyIdsRef = useRef<Set<string>>(new Set());
   const autoSaveTimerRef = useRef<number | null>(null);
+  const mutationVersionRef = useRef<number>(0);
+  const isSavingRef = useRef<boolean>(false);
+  const queuedSaveRef = useRef<{
+    silentSuccess?: boolean;
+    successMessage?: string;
+    preserveDirtyMessages?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     configRef.current = config;
@@ -262,9 +269,25 @@ export default function App() {
       successMessage?: string;
       preserveDirtyMessages?: boolean;
     } = {}
-  ) => {
+  ): Promise<boolean> => {
     if (!token) return false;
+
+    if (isSavingRef.current) {
+      queuedSaveRef.current = {
+        silentSuccess: queuedSaveRef.current ? queuedSaveRef.current.silentSuccess && silentSuccess : silentSuccess,
+        successMessage,
+        preserveDirtyMessages:
+          queuedSaveRef.current !== null
+            ? queuedSaveRef.current.preserveDirtyMessages && preserveDirtyMessages
+            : preserveDirtyMessages
+      };
+      return true;
+    }
+
+    isSavingRef.current = true;
     setSaving(true);
+    const capturedVersion = mutationVersionRef.current;
+
     try {
       let payloadToSave = targetConfig;
       const currentDirtyIds = dirtyIdsRef.current;
@@ -301,24 +324,31 @@ export default function App() {
       setSavedConfig(data.config);
       setStorageMode(data.storageMode || storageMode);
 
-      if (preserveDirtyMessages && currentDirtyIds.size > 0) {
-        const curLocal = configRef.current;
-        if (curLocal) {
-          const localWeeklyById = new Map(curLocal.weeklyMessages.map((m) => [m.id, m]));
-          const localGollionById = new Map(curLocal.gollionMessages.map((m) => [m.id, m]));
-          setConfig({
-            ...data.config,
-            weeklyMessages: (data.config.weeklyMessages as WeeklyMessage[]).map((m) =>
-              currentDirtyIds.has(m.id) ? localWeeklyById.get(m.id) || m : m
-            ),
-            gollionMessages: (data.config.gollionMessages as GollionMessage[]).map((m) =>
-              currentDirtyIds.has(m.id) ? localGollionById.get(m.id) || m : m
-            )
-          });
+      const hasNewerLocalEdits = mutationVersionRef.current !== capturedVersion;
+
+      if (!hasNewerLocalEdits) {
+        if (preserveDirtyMessages && currentDirtyIds.size > 0) {
+          const curLocal = configRef.current;
+          if (curLocal) {
+            const localWeeklyById = new Map(curLocal.weeklyMessages.map((m) => [m.id, m]));
+            const localGollionById = new Map(curLocal.gollionMessages.map((m) => [m.id, m]));
+            const nextMerged = {
+              ...data.config,
+              weeklyMessages: (data.config.weeklyMessages as WeeklyMessage[]).map((m) =>
+                currentDirtyIds.has(m.id) ? localWeeklyById.get(m.id) || m : m
+              ),
+              gollionMessages: (data.config.gollionMessages as GollionMessage[]).map((m) =>
+                currentDirtyIds.has(m.id) ? localGollionById.get(m.id) || m : m
+              )
+            };
+            configRef.current = nextMerged;
+            setConfig(nextMerged);
+          }
+        } else {
+          configRef.current = data.config;
+          setConfig(data.config);
+          setDirtyMessageIds(new Set());
         }
-      } else {
-        setConfig(data.config);
-        setDirtyMessageIds(new Set());
       }
 
       if (!silentSuccess) {
@@ -329,7 +359,14 @@ export default function App() {
       showToast("error", "حدث خطأ أثناء الاتصال بقاعدة البيانات.");
       return false;
     } finally {
+      isSavingRef.current = false;
       setSaving(false);
+
+      const nextQueued = queuedSaveRef.current;
+      queuedSaveRef.current = null;
+      if (nextQueued && configRef.current) {
+        void persistConfig(configRef.current, nextQueued);
+      }
     }
   };
 
@@ -341,7 +378,7 @@ export default function App() {
     const delay = immediate ? 120 : 650;
     autoSaveTimerRef.current = window.setTimeout(() => {
       if (configRef.current) {
-        persistConfig(configRef.current, {
+        void persistConfig(configRef.current, {
           silentSuccess: true,
           preserveDirtyMessages: true
         });
@@ -353,6 +390,7 @@ export default function App() {
     updater: (prev: AppConfig) => AppConfig,
     options: UpdateConfigOptions = {}
   ) => {
+    mutationVersionRef.current += 1;
     setConfig((prev) => {
       if (!prev) return prev;
       const next = updater(prev);
