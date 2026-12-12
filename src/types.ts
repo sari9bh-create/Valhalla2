@@ -1,3 +1,27 @@
+export type UserRole = "admin" | "member";
+
+export interface UserPublic {
+  id: string;
+  role: UserRole;
+  name: string;
+  username: string;
+  email: string;
+  enabled: boolean;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface TranslationEntry {
+  title: string;
+  text: string;
+}
+
+export interface TrilingualTranslations {
+  ar: TranslationEntry;
+  en: TranslationEntry;
+  ru: TranslationEntry;
+}
+
 export interface SectionConfig {
   id: string;
   name: string;
@@ -6,6 +30,9 @@ export interface SectionConfig {
   enabled: boolean;
   thumbnail: string;
   image: string;
+  defaultThumbnail?: string;
+  defaultImage?: string;
+  defaultImagesConfirmed?: boolean;
 }
 
 export interface ChannelConfig {
@@ -28,7 +55,8 @@ export interface WinnerRecord {
 
 export interface AllianceHeartConfig {
   enabled: boolean;
-  offsetFromGollionStart: number;
+  cycleDay: 1 | 2;
+  drawTime: string;
   emptyAlertIntervalMinutes: number;
   emptyAlertChannelId: string;
   pool: string[];
@@ -38,38 +66,51 @@ export interface AllianceHeartConfig {
   lastEmptyAlertAt: string | null;
   thumbnail: string;
   image: string;
+  defaultThumbnail?: string;
+  defaultImage?: string;
+  defaultImagesConfirmed?: boolean;
   winTemplate: string;
+  translations?: TrilingualTranslations;
 }
 
-export interface GollionMessage {
+export interface BaseScheduledMessage {
   id: string;
   taskName: string;
   enabled: boolean;
-  offset: number;
-  channel: string;
-  thumbnail: string;
-  image: string;
-  text: string;
-}
-
-export interface WeeklyMessage {
-  id: string;
-  taskName: string;
-  enabled: boolean;
-  days: number[];
   times: string[];
   channel: string;
+  taskType?: "individual" | "standard";
+  color?: number;
   thumbnail: string;
   image: string;
+  defaultThumbnail?: string;
+  defaultImage?: string;
+  defaultImagesConfirmed?: boolean;
   text: string;
+  sourceLang?: "ar" | "en" | "ru";
+  translations?: TrilingualTranslations;
+  needsTranslation?: boolean;
+  lastSentAt?: string | null;
+  nextSendAt?: string | null;
+}
+
+export interface GollionMessage extends BaseScheduledMessage {
+  cycleDay: 1 | 2;
+}
+
+export interface WeeklyMessage extends BaseScheduledMessage {
+  days: number[];
 }
 
 export interface AppConfig {
+  siteName?: string;
+  currentUser?: UserPublic | null;
+  users?: UserPublic[];
   auth: {
     username: string;
     isDefaultCredentials?: boolean;
   };
-  gollionStart: string;
+  gollionAnchorDate: string;
   webhooks: Record<string, string>;
   sections: Record<string, SectionConfig>;
   channels: ChannelConfig[];
@@ -84,7 +125,7 @@ export interface CronLogEntry {
   id?: string;
   taskName: string;
   sectionId?: string;
-  offset?: number;
+  cycleDay?: number;
   ok: boolean;
   error: string | null;
 }
@@ -104,8 +145,8 @@ export interface CronResponse {
   gollionInfo?: {
     started: boolean;
     cycleIndex: number;
-    cycleMinute: number;
-    nextCycleInMinutes: number;
+    cycleDay: number;
+    daysUntilStart: number;
   };
   config?: AppConfig;
   error?: string;

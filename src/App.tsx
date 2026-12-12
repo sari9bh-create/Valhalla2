@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   CalendarClock,
   CheckCircle2,
   Hash,
@@ -8,8 +9,9 @@ import {
   Plus,
   Save,
   Settings,
-  X,
-  AlertCircle
+  Shield,
+  User,
+  X
 } from "lucide-react";
 import { AccountSettingsView } from "./components/AccountSettingsView";
 import { AllianceHeartView } from "./components/AllianceHeartView";
@@ -22,9 +24,15 @@ import {
   AppConfig,
   ChannelConfig,
   CronResponse,
-  SectionConfig
+  SectionConfig,
+  TrilingualTranslations
 } from "./types";
-import { COLOR_PRESETS, colorNumberToHex, hexToColorNumber } from "./utils/clientHelpers";
+import {
+  COLOR_PRESETS,
+  colorNumberToHex,
+  hexToColorNumber,
+  resolveEffectiveCardImagesClient
+} from "./utils/clientHelpers";
 
 type MainTab = "sections" | "discord" | "overview" | "account";
 
@@ -39,6 +47,7 @@ export default function App() {
   const [storageMode, setStorageMode] = useState<string>("local");
   const [dirty, setDirty] = useState(false);
 
+  const [checkingSession, setCheckingSession] = useState(true);
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -65,14 +74,57 @@ export default function App() {
     }, 5000);
   };
 
-  const handleLogin = async (username: string, password: string) => {
+  // Restore saved HttpOnly cookie session ("حفظ بياناتي") on startup
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/config?sessionCheck=1", {
+          method: "GET",
+          credentials: "include"
+        });
+        if (!res.ok) {
+          return;
+        }
+        const data = await res.json();
+        if (!cancelled && data?.ok && data?.authenticated !== false && data?.config && data?.token) {
+          setToken(data.token);
+          setConfig(data.config);
+          setStorageMode(data.storageMode || "local");
+          setDirty(false);
+        }
+      } catch {
+        // Not logged in yet
+      } finally {
+        if (!cancelled) {
+          setCheckingSession(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const authHeaders = () => {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json"
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  const handleLogin = async (identifier: string, password: string, rememberMe: boolean) => {
     setLoginLoading(true);
     setLoginError(null);
     try {
       const res = await fetch("/api/config", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "login", username, password })
+        body: JSON.stringify({ action: "login", identifier, password, rememberMe })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -83,6 +135,7 @@ export default function App() {
       setConfig(data.config);
       setStorageMode(data.storageMode || "local");
       setDirty(false);
+      setMainTab("sections");
     } catch {
       setLoginError("تعذر الاتصال بالخادم. حاول مرة أخرى.");
     } finally {
@@ -90,11 +143,22 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "logout" })
+      });
+    } catch {
+      // Ignore network errors on logout
+    }
     setToken(null);
     setConfig(null);
     setDirty(false);
     setLoginError(null);
+    setLastCronResult(null);
   };
 
   const updateConfigLocal = (updater: (prev: AppConfig) => AppConfig) => {
@@ -111,10 +175,8 @@ export default function App() {
     try {
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
+        credentials: "include",
+        headers: authHeaders(),
         body: JSON.stringify({ action: "save_config", config: targetConfig })
       });
       const data = await res.json();
@@ -126,7 +188,7 @@ export default function App() {
       setStorageMode(data.storageMode || storageMode);
       setDirty(false);
       if (!silentSuccess) {
-        showToast("success", "تم حفظ جميع التغييرات في قاعدة البيانات بنجاح.");
+        showToast("success", "تم حفظ جميع التغييرات والترجمات في قاعدة البيانات بنجاح.");
       }
       return true;
     } catch {
@@ -140,6 +202,34 @@ export default function App() {
   const handleSaveAll = async () => {
     if (!config) return;
     await persistConfig(config);
+  };
+
+  const handleTranslate = async (payload: {
+    title: string;
+    text: string;
+    sourceLang?: "ar" | "en" | "ru";
+  }): Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null> => {
+    if (!token) return null;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "translate", ...payload })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !data.translations) {
+        showToast("error", data.error || "تعذر ترجمة الرسالة تلقائياً.");
+        return null;
+      }
+      return {
+        sourceLang: data.sourceLang,
+        translations: data.translations
+      };
+    } catch {
+      showToast("error", "تعذر الاتصال بخدمة الترجمة التلقائية.");
+      return null;
+    }
   };
 
   const handleUpdateSection = (sectionId: string, patch: Partial<SectionConfig>) => {
@@ -176,10 +266,14 @@ export default function App() {
     sectionId: string;
     taskId?: string;
     title: string;
+    messageTitle?: string;
     text: string;
+    translations?: TrilingualTranslations;
     color: number;
     thumbnail: string;
     image: string;
+    defaultThumbnail?: string;
+    defaultImage?: string;
     footerText: string;
   }) => {
     if (!token || !config) return;
@@ -191,10 +285,8 @@ export default function App() {
       }
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
+        credentials: "include",
+        headers: authHeaders(),
         body: JSON.stringify({ action: "test_send", ...payload })
       });
       const data = await res.json();
@@ -202,7 +294,7 @@ export default function App() {
         showToast("error", data.error || "فشل إرسال الرسالة التجريبية إلى Discord.");
         return;
       }
-      showToast("success", "تم إرسال بطاقة Discord التجريبية بنجاح.");
+      showToast("success", "تم إرسال بطاقة Discord ثلاثية اللغات التجريبية بنجاح.");
     } catch {
       showToast("error", "تعذر تنفيذ الإرسال التجريبي.");
     } finally {
@@ -215,20 +307,19 @@ export default function App() {
     setTestingChannelId(ch.id);
     try {
       const sec = config.sections[ch.sectionId];
+      const imgs = sec ? resolveEffectiveCardImagesClient(sec) : { thumbnail: "", image: "" };
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
+        credentials: "include",
+        headers: authHeaders(),
         body: JSON.stringify({
           action: "test_send",
           webhookUrl: ch.webhook,
           title: sec?.title || ch.name,
           text: `✅ اختبار اتصال قناة «${ch.name}»\nتم ربط هذه القناة بنجاح بحدث: ${sec?.name || ch.sectionId}`,
           color: sec?.color ?? 0x5865f2,
-          thumbnail: sec?.thumbnail || "",
-          image: sec?.image || "",
+          thumbnail: imgs.thumbnail,
+          image: imgs.image,
           footerText: `اختبار قناة: ${ch.name}`
         })
       });
@@ -255,10 +346,8 @@ export default function App() {
       }
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
+        credentials: "include",
+        headers: authHeaders(),
         body: JSON.stringify({ action: "draw_heart", sendToDiscord })
       });
       const data = await res.json();
@@ -297,10 +386,8 @@ export default function App() {
       }
       const res = await fetch("/api/cron", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        }
+        credentials: "include",
+        headers: authHeaders()
       });
       const data: CronResponse = await res.json();
       setLastCronResult(data);
@@ -311,7 +398,7 @@ export default function App() {
       if (data.errorCount > 0) {
         showToast("error", `اكتمل الفحص مع ${data.errorCount} أخطاء في إرسال Discord.`);
       } else if (data.sentCount > 0) {
-        showToast("success", `تم إرسال ${data.sentCount} تنبيهات مستحقة بنجاح.`);
+        showToast("success", `تم إرسال ${data.sentCount} تنبيهات مستحقة ونقلها إلى أسفل الجدول.`);
       } else {
         showToast("success", "تم فحص المجدول — لا توجد مهام مستحقة في هذه الدقيقة.");
       }
@@ -324,32 +411,113 @@ export default function App() {
     }
   };
 
-  const handleUpdateCredentials = async (payload: {
+  const handleUpdateProfile = async (payload: {
     currentPassword: string;
+    newName: string;
     newUsername: string;
+    newEmail: string;
     newPassword: string;
   }) => {
     if (!token) return false;
     try {
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({ action: "update_credentials", ...payload })
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "update_profile", ...payload })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "فشل تحديث بيانات الدخول.");
+        showToast("error", data.error || "فشل تحديث بيانات الحساب.");
         return false;
       }
       setToken(data.token);
       setConfig(data.config);
-      showToast("success", "تم تحديث اسم المستخدم وكلمة المرور بنجاح.");
+      showToast("success", "تم تحديث بيانات حسابك الشخصي بنجاح.");
       return true;
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم لتحديث بيانات الدخول.");
+      showToast("error", "تعذر الاتصال بالخادم لتحديث بيانات الحساب.");
+      return false;
+    }
+  };
+
+  const handleCreateUser = async (payload: {
+    name: string;
+    username: string;
+    email: string;
+    password: string;
+  }) => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "create_user", ...payload })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر إنشاء حساب العضو.");
+        return false;
+      }
+      setConfig(data.config);
+      showToast("success", `تم إنشاء حساب «${payload.name}» بنجاح. يمكنك نسخ بياناته وإرسالها له.`);
+      return true;
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم أثناء إنشاء الحساب.");
+      return false;
+    }
+  };
+
+  const handleUpdateUser = async (payload: {
+    userId: string;
+    name?: string;
+    username?: string;
+    email?: string;
+    enabled?: boolean;
+    password?: string;
+  }) => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "update_user", ...payload })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر تحديث حساب العضو.");
+        return false;
+      }
+      setConfig(data.config);
+      showToast("success", "تم تحديث بيانات العضو بنجاح.");
+      return true;
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم أثناء تحديث بيانات العضو.");
+      return false;
+    }
+  };
+
+  const handleDeleteUser = async (userId: string) => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "delete_user", userId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر حذف العضو.");
+        return false;
+      }
+      setConfig(data.config);
+      showToast("success", "تم حذف حساب العضو.");
+      return true;
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم لحذف العضو.");
       return false;
     }
   };
@@ -359,10 +527,8 @@ export default function App() {
     try {
       const res = await fetch("/api/config", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
+        credentials: "include",
+        headers: authHeaders(),
         body: JSON.stringify({ action: "reset_defaults" })
       });
       const data = await res.json();
@@ -389,7 +555,10 @@ export default function App() {
       color: hexToColorNumber(newSecColor),
       enabled: true,
       thumbnail: "",
-      image: ""
+      image: "",
+      defaultThumbnail: "",
+      defaultImage: "",
+      defaultImagesConfirmed: false
     };
     updateConfigLocal((prev) => ({
       ...prev,
@@ -403,6 +572,8 @@ export default function App() {
     showToast("success", `تمت إضافة قسم «${newSec.name}». اضغط حفظ التغييرات لتثبيته في القاعدة.`);
   };
 
+  const isAdmin = config?.currentUser?.role === "admin";
+
   const sectionsList = useMemo(
     () => (config ? Object.values(config.sections) : []),
     [config]
@@ -412,6 +583,17 @@ export default function App() {
     if (!config) return null;
     return config.sections[activeSectionId] || sectionsList[0] || null;
   }, [config, activeSectionId, sectionsList]);
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen bg-[#0B0F17] text-slate-200 flex items-center justify-center p-4">
+        <div className="text-center space-y-2">
+          <div className="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin mx-auto" />
+          <p className="text-[12.5px] text-slate-400">جارٍ التحقق من الجلسة المحفوظة...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!token || !config) {
     return (
@@ -425,12 +607,24 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B0F17] text-slate-100 pb-20 lg:pb-8">
-      {/* Compact Top Bar (<= 56px) */}
+      {/* Compact Top Bar */}
       <header className="sticky top-0 z-30 h-14 bg-[#0B0F17]/90 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-6 flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-2.5">
           <span className="text-[15px] sm:text-[17px] font-bold text-white whitespace-nowrap truncate">
-            إدارة تنبيهات التحالف
+            إدارة تنبيهات Valhalla
           </span>
+          {config.currentUser && (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-md border shrink-0 ${
+                isAdmin
+                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200"
+                  : "bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+            >
+              {isAdmin ? <Shield className="w-3 h-3" /> : <User className="w-3 h-3" />}
+              <span>{config.currentUser.name || config.currentUser.username}</span>
+            </span>
+          )}
         </div>
 
         <nav className="hidden lg:flex items-center gap-6 text-[13px] font-medium text-slate-300">
@@ -611,8 +805,10 @@ export default function App() {
                 <AllianceHeartView
                   section={activeSection}
                   config={config}
+                  isAdmin={isAdmin}
                   onUpdateSection={handleUpdateSection}
                   onUpdateHeart={handleUpdateHeart}
+                  onTranslate={handleTranslate}
                   onManualDraw={handleManualHeartDraw}
                   onTestSend={handleTestSend}
                   drawing={drawingHeart}
@@ -622,8 +818,10 @@ export default function App() {
                 <MessagesSectionView
                   section={activeSection}
                   config={config}
+                  isAdmin={isAdmin}
                   onUpdateSection={handleUpdateSection}
                   onUpdateConfig={updateConfigLocal}
+                  onTranslate={handleTranslate}
                   onTestSend={handleTestSend}
                   testingSendId={testingSendId}
                 />
@@ -662,15 +860,20 @@ export default function App() {
         {mainTab === "account" && (
           <main>
             <AccountSettingsView
+              key={config.currentUser?.id || "anon"}
               config={config}
-              onUpdateCredentials={handleUpdateCredentials}
+              isAdmin={isAdmin}
+              onUpdateProfile={handleUpdateProfile}
+              onCreateUser={handleCreateUser}
+              onUpdateUser={handleUpdateUser}
+              onDeleteUser={handleDeleteUser}
               onResetDefaults={handleResetDefaults}
             />
           </main>
         )}
       </div>
 
-      {/* Mobile Bottom Thumb Navigation Bar (56px, total sticky <= 15% viewport) */}
+      {/* Mobile Bottom Thumb Navigation Bar */}
       <nav
         aria-label="التنقل الرئيسي للجوال"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0B0F17]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-4 items-center"
