@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_CONFIG } from "./defaultConfig.js";
+import { DEFAULT_CONFIG, DEFAULT_USERS } from "./defaultConfig.js";
+import { RIYADH_OFFSET_MS } from "./scheduler.js";
 
 const CONFIG_KEY = "alliance_discord_dashboard:config:v1";
+const SESSION_PREFIX = "alliance_discord_dashboard:session:";
+const RESET_PREFIX = "alliance_discord_dashboard:reset:";
 const LOCAL_DB_PATH = path.resolve(process.cwd(), ".data", "alliance-config.json");
 
 let memoryStore = null;
+const memorySessions = new Map();
+const memoryResets = new Map();
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -30,10 +35,86 @@ export function getStorageMode() {
   return creds ? creds.provider : "local";
 }
 
+function convertLegacyOffsetToSchedule(anchorDateStr, offsetMinutes) {
+  const anchor = new Date(`${anchorDateStr || "2026-12-09"}T06:00:00+03:00`);
+  const baseMs = Number.isNaN(anchor.getTime())
+    ? new Date("2026-12-09T06:00:00+03:00").getTime()
+    : anchor.getTime();
+  const offset = Math.max(0, Number(offsetMinutes) || 0);
+  const targetRiyadh = new Date(baseMs + offset * 60000 + RIYADH_OFFSET_MS);
+  const hh = String(targetRiyadh.getUTCHours()).padStart(2, "0");
+  const mm = String(targetRiyadh.getUTCMinutes()).padStart(2, "0");
+  const startDay = Math.floor((baseMs + RIYADH_OFFSET_MS) / 86400000);
+  const targetDay = Math.floor(targetRiyadh.getTime() / 86400000);
+  const cycleDay = targetDay - startDay >= 1 ? 2 : 1;
+  return { cycleDay, time: `${hh}:${mm}` };
+}
+
+function migrateMessage(rawMsg, defaultMsg, sectionColor, anchorDateStr, isGollion = false) {
+  const msg = { ...(defaultMsg || {}), ...(rawMsg || {}) };
+
+  if (isGollion) {
+    if ((!Array.isArray(msg.times) || msg.times.length === 0) && rawMsg?.offset !== undefined) {
+      const converted = convertLegacyOffsetToSchedule(anchorDateStr, rawMsg.offset);
+      msg.cycleDay = converted.cycleDay;
+      msg.times = [converted.time];
+    }
+    if (!Array.isArray(msg.times) || msg.times.length === 0) {
+      msg.times = defaultMsg?.times || ["21:00"];
+    }
+    msg.cycleDay = msg.cycleDay === 2 ? 2 : 1;
+  } else {
+    msg.days = Array.isArray(msg.days) && msg.days.length > 0 ? msg.days : defaultMsg?.days || [1];
+    msg.times = Array.isArray(msg.times) && msg.times.length > 0 ? msg.times : defaultMsg?.times || ["09:00"];
+  }
+
+  // Strictly remove deprecated Minute Offset field
+  delete msg.offset;
+
+  msg.color = typeof msg.color === "number" ? msg.color : defaultMsg?.color ?? sectionColor ?? 0x5865F2;
+  msg.thumbnail = typeof msg.thumbnail === "string" ? msg.thumbnail : "";
+  msg.image = typeof msg.image === "string" ? msg.image : "";
+  msg.defaultThumbnail = typeof msg.defaultThumbnail === "string" ? msg.defaultThumbnail : "";
+  msg.defaultImage = typeof msg.defaultImage === "string" ? msg.defaultImage : "";
+  msg.defaultImagesConfirmed = Boolean(msg.defaultImagesConfirmed);
+
+  if (msg.channel === "events" || msg.channel === "turbo" || String(msg.taskName || "").includes("الزعيم مجموعة")) {
+    msg.taskType = "individual";
+  }
+
+  const baseTitle = msg.taskName || defaultMsg?.taskName || "";
+  const baseBody = msg.text || defaultMsg?.text || "";
+  const rawTr = rawMsg?.translations;
+  const defTr = defaultMsg?.translations;
+
+  msg.translations = {
+    ar: {
+      title: rawTr?.ar?.title || (msg.sourceLang === "ar" ? baseTitle : defTr?.ar?.title || baseTitle),
+      text: rawTr?.ar?.text || (msg.sourceLang === "ar" ? baseBody : defTr?.ar?.text || baseBody)
+    },
+    en: {
+      title: rawTr?.en?.title || defTr?.en?.title || baseTitle,
+      text: rawTr?.en?.text || defTr?.en?.text || baseBody
+    },
+    ru: {
+      title: rawTr?.ru?.title || defTr?.ru?.title || baseTitle,
+      text: rawTr?.ru?.text || defTr?.ru?.text || baseBody
+    }
+  };
+
+  return msg;
+}
+
 export function mergeWithDefaults(raw) {
   const base = clone(DEFAULT_CONFIG);
   if (!raw || typeof raw !== "object") return base;
 
+  const anchorDateStr =
+    raw.gollionAnchorDate ||
+    (typeof raw.gollionStart === "string" && raw.gollionStart.slice(0, 10)) ||
+    base.gollionAnchorDate;
+
+  // Migrate auth + users cleanly
   const mergedAuth = {
     ...base.auth,
     ...(raw.auth && typeof raw.auth === "object" ? raw.auth : {})
@@ -42,34 +123,151 @@ export function mergeWithDefaults(raw) {
     delete mergedAuth.password;
   }
 
-  return {
+  let users = Array.isArray(raw.users) && raw.users.length > 0 ? clone(raw.users) : clone(DEFAULT_USERS);
+  let adminUser = users.find((u) => u && u.role === "admin");
+  if (!adminUser) {
+    adminUser = clone(DEFAULT_USERS[0]);
+    users.unshift(adminUser);
+  }
+  // Keep admin credentials synced with any legacy auth object if users didn't already store passwordHash
+  if (!adminUser.passwordHash && mergedAuth.passwordHash) {
+    adminUser.passwordHash = mergedAuth.passwordHash;
+    delete adminUser.password;
+  }
+  if (mergedAuth.username && !raw.users) {
+    adminUser.username = mergedAuth.username;
+  }
+  if (mergedAuth.email && !raw.users) {
+    adminUser.email = mergedAuth.email;
+  }
+  users = users.map((u) => {
+    const cleanUser = { ...u };
+    if (cleanUser.passwordHash && cleanUser.password) {
+      delete cleanUser.password;
+    }
+    return cleanUser;
+  });
+
+  // Merge sections
+  const mergedSections = {};
+  const rawSections = raw.sections && typeof raw.sections === "object" ? raw.sections : {};
+  for (const key of new Set([...Object.keys(base.sections), ...Object.keys(rawSections)])) {
+    const defSec = base.sections[key] || {};
+    const curSec = rawSections[key] || {};
+    mergedSections[key] = {
+      ...defSec,
+      ...curSec,
+      defaultThumbnail: typeof curSec.defaultThumbnail === "string" ? curSec.defaultThumbnail : defSec.defaultThumbnail || "",
+      defaultImage: typeof curSec.defaultImage === "string" ? curSec.defaultImage : defSec.defaultImage || "",
+      defaultImagesConfirmed: Boolean(curSec.defaultImagesConfirmed)
+    };
+  }
+
+  // Merge heart without offsetFromGollionStart
+  const rawHeart = raw.allianceHeart && typeof raw.allianceHeart === "object" ? raw.allianceHeart : {};
+  let heartCycleDay = rawHeart.cycleDay === 2 ? 2 : 1;
+  let heartDrawTime = rawHeart.drawTime || base.allianceHeart.drawTime;
+  if (!rawHeart.drawTime && rawHeart.offsetFromGollionStart !== undefined) {
+    const conv = convertLegacyOffsetToSchedule(anchorDateStr, rawHeart.offsetFromGollionStart);
+    heartCycleDay = conv.cycleDay;
+    heartDrawTime = conv.time;
+  }
+  const mergedHeart = {
+    ...base.allianceHeart,
+    ...rawHeart,
+    cycleDay: heartCycleDay,
+    drawTime: heartDrawTime,
+    pool: Array.isArray(rawHeart.pool) ? rawHeart.pool : base.allianceHeart.pool,
+    winners: Array.isArray(rawHeart.winners) ? rawHeart.winners : base.allianceHeart.winners,
+    defaultThumbnail: typeof rawHeart.defaultThumbnail === "string" ? rawHeart.defaultThumbnail : "",
+    defaultImage: typeof rawHeart.defaultImage === "string" ? rawHeart.defaultImage : "",
+    defaultImagesConfirmed: Boolean(rawHeart.defaultImagesConfirmed),
+    translations: rawHeart.translations || base.allianceHeart.translations
+  };
+  delete mergedHeart.offsetFromGollionStart;
+
+  const defaultGollionById = Object.fromEntries(base.gollionMessages.map((m) => [m.id, m]));
+  const rawGollion = Array.isArray(raw.gollionMessages) ? raw.gollionMessages : base.gollionMessages;
+  const gollionMessages = rawGollion.map((m) =>
+    migrateMessage(m, defaultGollionById[m.id], mergedSections.gollion?.color, anchorDateStr, true)
+  );
+
+  const defaultWeeklyById = Object.fromEntries(base.weeklyMessages.map((m) => [m.id, m]));
+  const rawWeekly = Array.isArray(raw.weeklyMessages) ? raw.weeklyMessages : base.weeklyMessages;
+  const weeklyMessages = rawWeekly.map((m) =>
+    migrateMessage(m, defaultWeeklyById[m.id], mergedSections[m.channel]?.color, anchorDateStr, false)
+  );
+
+  const merged = {
     ...base,
     ...raw,
-    auth: mergedAuth,
-    webhooks: { ...base.webhooks, ...(raw.webhooks || {}) },
-    sections: { ...base.sections, ...(raw.sections || {}) },
-    channels: Array.isArray(raw.channels) ? raw.channels : base.channels,
-    allianceHeart: {
-      ...base.allianceHeart,
-      ...(raw.allianceHeart || {}),
-      pool: Array.isArray(raw.allianceHeart?.pool) ? raw.allianceHeart.pool : base.allianceHeart.pool,
-      winners: Array.isArray(raw.allianceHeart?.winners) ? raw.allianceHeart.winners : base.allianceHeart.winners
+    siteName: "إدارة تنبيهات Valhalla",
+    auth: {
+      username: adminUser.username,
+      email: adminUser.email,
+      name: adminUser.name,
+      ...(adminUser.passwordHash ? { passwordHash: adminUser.passwordHash } : { password: adminUser.password })
     },
-    gollionMessages: Array.isArray(raw.gollionMessages) ? raw.gollionMessages : base.gollionMessages,
-    weeklyMessages: Array.isArray(raw.weeklyMessages) ? raw.weeklyMessages : base.weeklyMessages,
+    users,
+    gollionAnchorDate: anchorDateStr,
+    webhooks: { ...base.webhooks, ...(raw.webhooks || {}) },
+    sections: mergedSections,
+    channels: Array.isArray(raw.channels) ? raw.channels : base.channels,
+    allianceHeart: mergedHeart,
+    gollionMessages,
+    weeklyMessages,
     sentLog: raw.sentLog && typeof raw.sentLog === "object" ? raw.sentLog : {}
+  };
+
+  // Strictly remove legacy gollionStart ISO timestamp
+  delete merged.gollionStart;
+  return merged;
+}
+
+export function sanitizeUserPublic(u) {
+  if (!u) return null;
+  return {
+    id: u.id,
+    role: u.role === "admin" ? "admin" : "member",
+    name: u.name || u.username,
+    username: u.username,
+    email: u.email || "",
+    enabled: u.enabled !== false,
+    createdAt: u.createdAt || null,
+    updatedAt: u.updatedAt || null
   };
 }
 
-export function sanitizeConfigForClient(config) {
+/**
+ * @param {any} config
+ * @param {any} [currentUser]
+ */
+export function sanitizeConfigForClient(config, currentUser = null) {
   const safe = clone(config);
-  const username = safe.auth?.username || "admin";
-  const hasCustomPassword = Boolean(safe.auth?.passwordHash);
-  safe.auth = {
-    username,
-    isDefaultCredentials: username === "admin" && !hasCustomPassword
+  const role = currentUser?.role === "admin" ? "admin" : "member";
+
+  // Never expose passwords or hashes to any client
+  delete safe.auth;
+
+  if (role === "admin") {
+    safe.users = (Array.isArray(safe.users) ? safe.users : []).map(sanitizeUserPublic);
+  } else {
+    // Members cannot see Admin or other members' personal data
+    delete safe.users;
+  }
+
+  const adminRecord = (config.users || []).find((u) => u.role === "admin");
+  const isDefaultAdminCreds =
+    Boolean(adminRecord) && adminRecord.username === "admin" && !adminRecord.passwordHash;
+
+  return {
+    ...safe,
+    currentUser: sanitizeUserPublic(currentUser),
+    auth: {
+      username: currentUser?.username || "",
+      isDefaultCredentials: role === "admin" ? isDefaultAdminCreds : false
+    }
   };
-  return safe;
 }
 
 async function redisFetch(creds, commandArray) {
@@ -101,7 +299,6 @@ export async function loadConfig() {
     return mergeWithDefaults(parsed);
   }
 
-  // Local / preview fallback (file-backed if writable, else memory)
   try {
     if (fs.existsSync(LOCAL_DB_PATH)) {
       const raw = fs.readFileSync(LOCAL_DB_PATH, "utf8");
@@ -136,7 +333,77 @@ export async function saveConfig(nextConfig) {
     }
     fs.writeFileSync(LOCAL_DB_PATH, JSON.stringify(normalized, null, 2), "utf8");
   } catch {
-    // Vercel serverless filesystem is read-only when Redis isn't set; memoryStore remains active
+    // Serverless FS may be read-only when Redis isn't configured
   }
   return clone(normalized);
+}
+
+export async function saveSessionRecord(sid, data, ttlSeconds = 30 * 24 * 60 * 60) {
+  const creds = getRedisCredentials();
+  if (creds) {
+    await redisFetch(creds, ["SET", `${SESSION_PREFIX}${sid}`, JSON.stringify(data), "EX", String(ttlSeconds)]);
+    return;
+  }
+  memorySessions.set(sid, { data, expiresAt: Date.now() + ttlSeconds * 1000 });
+}
+
+export async function getSessionRecord(sid) {
+  if (!sid) return null;
+  const creds = getRedisCredentials();
+  if (creds) {
+    const res = await redisFetch(creds, ["GET", `${SESSION_PREFIX}${sid}`]);
+    if (!res || !res.result) return null;
+    return typeof res.result === "string" ? JSON.parse(res.result) : res.result;
+  }
+  const entry = memorySessions.get(sid);
+  if (!entry || Date.now() > entry.expiresAt) {
+    memorySessions.delete(sid);
+    return null;
+  }
+  return entry.data;
+}
+
+export async function deleteSessionRecord(sid) {
+  if (!sid) return;
+  const creds = getRedisCredentials();
+  if (creds) {
+    await redisFetch(creds, ["DEL", `${SESSION_PREFIX}${sid}`]);
+    return;
+  }
+  memorySessions.delete(sid);
+}
+
+export async function saveResetRecord(userId, record, ttlSeconds = 900) {
+  const creds = getRedisCredentials();
+  if (creds) {
+    await redisFetch(creds, ["SET", `${RESET_PREFIX}${userId}`, JSON.stringify(record), "EX", String(ttlSeconds)]);
+    return;
+  }
+  memoryResets.set(userId, { record, expiresAt: Date.now() + ttlSeconds * 1000 });
+}
+
+export async function getResetRecord(userId) {
+  if (!userId) return null;
+  const creds = getRedisCredentials();
+  if (creds) {
+    const res = await redisFetch(creds, ["GET", `${RESET_PREFIX}${userId}`]);
+    if (!res || !res.result) return null;
+    return typeof res.result === "string" ? JSON.parse(res.result) : res.result;
+  }
+  const entry = memoryResets.get(userId);
+  if (!entry || Date.now() > entry.expiresAt) {
+    memoryResets.delete(userId);
+    return null;
+  }
+  return entry.record;
+}
+
+export async function deleteResetRecord(userId) {
+  if (!userId) return;
+  const creds = getRedisCredentials();
+  if (creds) {
+    await redisFetch(creds, ["DEL", `${RESET_PREFIX}${userId}`]);
+    return;
+  }
+  memoryResets.delete(userId);
 }

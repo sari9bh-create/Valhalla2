@@ -1,3 +1,5 @@
+import { formatTrilingualDiscordBody } from "./translator.js";
+
 const ALLOWED_DISCORD_HOSTS = new Set([
   "discord.com",
   "discordapp.com",
@@ -47,16 +49,33 @@ function isHttpUrl(val) {
   }
 }
 
+export function resolveEffectiveCardImages(item, section) {
+  const thumbnail =
+    (item?.thumbnail && String(item.thumbnail).trim()) ||
+    (item?.defaultThumbnail && String(item.defaultThumbnail).trim()) ||
+    (section?.thumbnail && String(section.thumbnail).trim()) ||
+    (section?.defaultThumbnail && String(section.defaultThumbnail).trim()) ||
+    "";
+
+  const image =
+    (item?.image && String(item.image).trim()) ||
+    (item?.defaultImage && String(item.defaultImage).trim()) ||
+    (section?.image && String(section.image).trim()) ||
+    (section?.defaultImage && String(section.defaultImage).trim()) ||
+    "";
+
+  return { thumbnail, image };
+}
+
 export function resolveChannelsForSection(config, sectionId, taskId = "") {
   const channels = Array.isArray(config?.channels) ? config.channels : [];
-  const matching = channels.filter((ch) => {
+  return channels.filter((ch) => {
     if (!ch || !ch.enabled) return false;
     if (ch.sectionId !== sectionId) return false;
     if (ch.taskId && taskId && ch.taskId !== taskId) return false;
     if (ch.taskId && !taskId) return false;
     return true;
   });
-  return matching;
 }
 
 export async function sendDiscordEmbed({
@@ -157,7 +176,23 @@ export async function sendDiscordEmbed({
   }
 }
 
-export async function dispatchMessageToChannels(config, { sectionId, taskId = "", title, text, color, thumbnail = "", image = "", footerText = "" }) {
+export async function dispatchMessageToChannels(
+  config,
+  {
+    sectionId,
+    taskId = "",
+    title,
+    messageTitle,
+    text,
+    translations,
+    color,
+    thumbnail = "",
+    image = "",
+    defaultThumbnail = "",
+    defaultImage = "",
+    footerText = ""
+  }
+) {
   const section = config?.sections?.[sectionId] || {};
   const channels = resolveChannelsForSection(config, sectionId, taskId);
 
@@ -171,18 +206,26 @@ export async function dispatchMessageToChannels(config, { sectionId, taskId = ""
 
   const effectiveTitle = title ?? section.title ?? section.name ?? "تنبيه التحالف";
   const effectiveColor = color ?? section.color ?? 0x5865F2;
-  const effectiveThumb = thumbnail || section.thumbnail || "";
-  const effectiveImage = image || section.image || "";
+  const resolvedImages = resolveEffectiveCardImages(
+    { thumbnail, image, defaultThumbnail, defaultImage },
+    section
+  );
+
+  const formattedBody = formatTrilingualDiscordBody({
+    title: messageTitle || title || section.title || section.name,
+    text,
+    translations
+  });
 
   const results = [];
   for (const ch of channels) {
     const res = await sendDiscordEmbed({
       webhookUrl: ch.webhook,
       title: effectiveTitle,
-      description: text,
+      description: formattedBody,
       color: effectiveColor,
-      thumbnail: effectiveThumb,
-      image: effectiveImage,
+      thumbnail: resolvedImages.thumbnail,
+      image: resolvedImages.image,
       footerText
     });
     results.push({
@@ -201,4 +244,54 @@ export async function dispatchMessageToChannels(config, { sectionId, taskId = ""
     results,
     error: errors.length > 0 ? errors.join(" | ") : undefined
   };
+}
+
+export async function sendPasswordResetEmail({ toEmail, toName, username, code }) {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    return {
+      ok: false,
+      error:
+        "خدمة إرسال البريد الإلكتروني غير مفعّلة بعد (يتطلب إضافة متغير RESEND_API_KEY في Vercel). يمكن للـ Admin إعادة تعيين كلمة المرور مباشرة من لوحة التحكم."
+    };
+  }
+
+  const fromEmail = process.env.EMAIL_FROM || "Valhalla Alerts <onboarding@resend.dev>";
+  const html = `
+    <div dir="rtl" style="font-family: Arial, sans-serif; padding: 20px; background: #0B0F17; color: #F1F5F9; border-radius: 12px;">
+      <h2 style="color: #818CF8;">استعادة بيانات الدخول — إدارة تنبيهات Valhalla</h2>
+      <p>مرحباً ${toName || username}،</p>
+      <p>اسم المستخدم الخاص بك: <strong>${username}</strong></p>
+      <p>رمز التحقق لإعادة تعيين كلمة المرور (صالح لمدة 15 دقيقة):</p>
+      <div style="font-size: 24px; font-weight: bold; letter-spacing: 4px; background: #121826; padding: 12px 20px; display: inline-block; border-radius: 8px; color: #34D399;">
+        ${code}
+      </div>
+    </div>
+  `;
+
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey.trim()}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [toEmail],
+        subject: "رمز استعادة كلمة المرور — إدارة تنبيهات Valhalla",
+        html
+      })
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      return { ok: false, error: `تعذر إرسال البريد (${res.status}): ${txt}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `خطأ أثناء إرسال البريد: ${err instanceof Error ? err.message : String(err)}`
+    };
+  }
 }

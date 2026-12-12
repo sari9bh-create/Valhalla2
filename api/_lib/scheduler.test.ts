@@ -1,0 +1,273 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_CONFIG } from "./defaultConfig.js";
+import {
+  findUserByIdentifier,
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken
+} from "./auth.js";
+import {
+  isValidDiscordWebhookUrl,
+  resolveChannelsForSection,
+  resolveEffectiveCardImages
+} from "./discord.js";
+import {
+  computeNextSendAt,
+  drawRandomHeartWinner,
+  evaluateCronTick,
+  formatTime12HourAr,
+  getGollionCycleDayInfo,
+  getRiyadhParts,
+  parseBulkNames,
+  reorderSentMessages
+} from "./scheduler.js";
+import { sanitizeConfigForClient } from "./storage.js";
+import { detectLanguage, formatTrilingualDiscordBody } from "./translator.js";
+
+test("getRiyadhParts converts timestamp exclusively to Asia/Riyadh (UTC+3) and 12h formatting", () => {
+  const d = new Date("2026-12-09T03:00:00Z"); // 06:00 Riyadh (Wednesday)
+  const parts = getRiyadhParts(d);
+  assert.equal(parts.hhmm, "06:00");
+  assert.equal(parts.dayOfWeek, 3);
+  assert.equal(parts.dateStr, "2026-12-09");
+
+  assert.equal(formatTime12HourAr("06:00"), "06:00 صباحاً (AM)");
+  assert.equal(formatTime12HourAr("20:50"), "08:50 مساءً (PM)");
+  assert.equal(formatTime12HourAr("00:05"), "12:05 صباحاً (AM)");
+  assert.equal(formatTime12HourAr("12:30"), "12:30 مساءً (PM)");
+});
+
+test("Gollion 48h cycle uses cycleDay (1 or 2) and Asia/Riyadh HH:MM with zero Minute Offset", () => {
+  const anchor = DEFAULT_CONFIG.gollionAnchorDate; // 2026-12-09
+  const day1Info = getGollionCycleDayInfo(anchor, new Date("2026-12-09T21:00:00+03:00"));
+  assert.equal(day1Info.started, true);
+  assert.equal(day1Info.cycleIndex, 0);
+  assert.equal(day1Info.cycleDay, 1);
+
+  const day2Info = getGollionCycleDayInfo(anchor, new Date("2026-12-10T21:00:00+03:00"));
+  assert.equal(day2Info.started, true);
+  assert.equal(day2Info.cycleIndex, 0);
+  assert.equal(day2Info.cycleDay, 2);
+
+  const cycle1Day1Info = getGollionCycleDayInfo(anchor, new Date("2026-12-11T21:00:00+03:00"));
+  assert.equal(cycle1Day1Info.cycleIndex, 1);
+  assert.equal(cycle1Day1Info.cycleDay, 1);
+});
+
+test("evaluateCronTick triggers weekly and gollion messages accurately and respects deduplication & section toggles", () => {
+  const mon0300 = new Date("2026-12-14T03:00:00+03:00");
+  const tick1 = evaluateCronTick(DEFAULT_CONFIG, mon0300);
+  assert.ok(tick1.dueWeekly.some((x) => x.msg.id === "m2"));
+
+  const dedupeKey = tick1.dueWeekly.find((x) => x.msg.id === "m2")!.dedupeKey;
+  const withSent = {
+    ...DEFAULT_CONFIG,
+    sentLog: { [dedupeKey]: mon0300.toISOString() }
+  };
+  const tick2 = evaluateCronTick(withSent, mon0300);
+  assert.equal(tick2.dueWeekly.some((x) => x.msg.id === "m2"), false);
+
+  const disabledSection = {
+    ...DEFAULT_CONFIG,
+    sections: {
+      ...DEFAULT_CONFIG.sections,
+      events: { ...DEFAULT_CONFIG.sections.events, enabled: false }
+    }
+  };
+  const tick3 = evaluateCronTick(disabledSection, mon0300);
+  assert.equal(tick3.dueWeekly.some((x) => x.msg.id === "m2"), false);
+});
+
+test("reorderSentMessages updates nextSendAt and moves sent message to the bottom of the list", () => {
+  const mon0300 = new Date("2026-12-14T03:00:00+03:00");
+  const sample = DEFAULT_CONFIG.weeklyMessages.slice(0, 4);
+  const targetId = sample[0].id;
+
+  const reordered = reorderSentMessages(sample, new Set([targetId]), DEFAULT_CONFIG, mon0300, false);
+  assert.equal(reordered[reordered.length - 1].id, targetId);
+  assert.equal(reordered[reordered.length - 1].lastSentAt, mon0300.toISOString());
+
+  const expectedNext = computeNextSendAt(
+    sample[0],
+    DEFAULT_CONFIG,
+    new Date(mon0300.getTime() + 60000),
+    false
+  );
+  assert.equal(reordered[reordered.length - 1].nextSendAt, expectedNext);
+});
+
+test("Alliance Heart raffle draws at exact cycleDay + drawTime and triggers empty alert at interval 300", () => {
+  const drawTime = new Date("2026-12-11T20:50:00+03:00"); // cycle 1, day 1, 20:50
+  const cfgWithPool = {
+    ...DEFAULT_CONFIG,
+    allianceHeart: {
+      ...DEFAULT_CONFIG.allianceHeart,
+      pool: ["أحمد", "سارة", "خالد"]
+    }
+  };
+  const tickDraw = evaluateCronTick(cfgWithPool, drawTime);
+  assert.deepEqual(tickDraw.heartAction, { type: "draw", cycleIndex: 1 });
+
+  const { winner, remainingPool } = drawRandomHeartWinner(cfgWithPool.allianceHeart.pool, () => 0.4);
+  assert.equal(winner, "سارة");
+  assert.deepEqual(remainingPool, ["أحمد", "خالد"]);
+
+  const tickEmptyStart = evaluateCronTick(DEFAULT_CONFIG, drawTime);
+  assert.deepEqual(tickEmptyStart.heartAction, {
+    type: "empty_alert",
+    cycleIndex: 1,
+    isCycleStart: true
+  });
+
+  const fiveHoursLater = new Date(drawTime.getTime() + 300 * 60000);
+  const cfgWaiting = {
+    ...DEFAULT_CONFIG,
+    allianceHeart: {
+      ...DEFAULT_CONFIG.allianceHeart,
+      lastDrawCycle: 1,
+      emptyCycleStartedAt: drawTime.toISOString(),
+      lastEmptyAlertAt: drawTime.toISOString()
+    }
+  };
+  const tickBefore = evaluateCronTick(cfgWaiting, new Date(drawTime.getTime() + 299 * 60000));
+  assert.equal(tickBefore.heartAction, null);
+
+  const tickRepeat = evaluateCronTick(cfgWaiting, fiveHoursLater);
+  assert.deepEqual(tickRepeat.heartAction, {
+    type: "empty_alert",
+    cycleIndex: 1,
+    isCycleStart: false
+  });
+});
+
+test("parseBulkNames parses one name per line and deduplicates cleanly", () => {
+  const pool = parseBulkNames("  فهد \n\n نورة \n فهد \n سلطان  ", ["سارة"]);
+  assert.deepEqual(pool, ["سارة", "فهد", "نورة", "سلطان"]);
+});
+
+test("Group boss is treated as individual internally and all Discord texts omit individual/group task phrasing", () => {
+  const groupBossMsgs = DEFAULT_CONFIG.weeklyMessages.filter((m) =>
+    m.taskName.includes("الزعيم مجموعة")
+  );
+  assert.equal(groupBossMsgs.length, 7);
+  for (const m of groupBossMsgs) {
+    assert.equal(m.taskType, "individual");
+  }
+
+  const forbiddenTerms = ["مهمتك الفردية", "مهمة فردية", "نقاطك الفردية", "الجماعية", "individual mission", "solo mission", "group mission", "индивидуальн"];
+  const allMessages = [...DEFAULT_CONFIG.gollionMessages, ...DEFAULT_CONFIG.weeklyMessages];
+  for (const m of allMessages) {
+    const tr = m.translations!;
+    const combined = `${m.text}\n${tr.ar.text}\n${tr.en.text}\n${tr.ru.text}`.toLowerCase();
+    for (const term of forbiddenTerms) {
+      assert.equal(
+        combined.includes(term.toLowerCase()),
+        false,
+        `Forbidden term "${term}" found in message ${m.id}`
+      );
+    }
+  }
+});
+
+test("formatTrilingualDiscordBody strictly orders Arabic -> ------ -> English -> ------ -> Russian with translated titles", () => {
+  assert.equal(detectLanguage("مرحبا بالجميع"), "ar");
+  assert.equal(detectLanguage("Hello alliance"), "en");
+  assert.equal(detectLanguage("Привет альянс"), "ru");
+
+  const formatted = formatTrilingualDiscordBody({
+    title: "Title",
+    text: "Body",
+    translations: {
+      ar: { title: "عنوان عربي", text: "نص عربي" },
+      en: { title: "English Title", text: "English Body" },
+      ru: { title: "Русский заголовок", text: "Русский текст" }
+    }
+  });
+
+  const expected =
+    "عنوان عربي\n\nنص عربي\n\n\n------\n\nEnglish Title\n\nEnglish Body\n\n------\n\nРусский заголовок\n\nРусский текст";
+  assert.equal(formatted, expected);
+});
+
+test("Discord card images fall back to Admin confirmed default images when member clears card image", () => {
+  const sectionWithAdminDefaults = {
+    thumbnail: "",
+    image: "",
+    defaultThumbnail: "https://cdn.example.com/admin-thumb.png",
+    defaultImage: "https://cdn.example.com/admin-banner.png"
+  };
+
+  // Member sets custom thumbnail -> member image used; clears banner -> admin default returns
+  const overridden = resolveEffectiveCardImages(
+    {
+      thumbnail: "https://cdn.example.com/member-thumb.png",
+      image: "",
+      defaultThumbnail: "https://cdn.example.com/msg-admin-thumb.png",
+      defaultImage: "https://cdn.example.com/msg-admin-banner.png"
+    },
+    sectionWithAdminDefaults
+  );
+  assert.equal(overridden.thumbnail, "https://cdn.example.com/member-thumb.png");
+  assert.equal(overridden.image, "https://cdn.example.com/msg-admin-banner.png");
+
+  // Member deletes both -> message admin defaults return, or section defaults
+  const restored = resolveEffectiveCardImages(
+    {
+      thumbnail: "",
+      image: "",
+      defaultThumbnail: "",
+      defaultImage: ""
+    },
+    sectionWithAdminDefaults
+  );
+  assert.equal(restored.thumbnail, "https://cdn.example.com/admin-thumb.png");
+  assert.equal(restored.image, "https://cdn.example.com/admin-banner.png");
+});
+
+test("Multi-user auth supports username or email login and hides personal users list from non-admin members", () => {
+  const hash = hashPassword("Secret123!");
+  assert.equal(verifyPassword("Secret123!", { passwordHash: hash }), true);
+  assert.equal(verifyPassword("wrong", { passwordHash: hash }), false);
+
+  const token = signSessionToken({ sid: "s1", uid: "u2", username: "member1", role: "member" });
+  const verified = verifySessionToken(token);
+  assert.equal(verified?.u, "member1");
+  assert.equal(verified?.role, "member");
+
+  const multiConfig = {
+    ...DEFAULT_CONFIG,
+    users: [
+      ...DEFAULT_CONFIG.users,
+      {
+        id: "u_member",
+        role: "member",
+        name: "قائد ميداني",
+        username: "member1",
+        email: "member1@valhalla.gg",
+        passwordHash: hash,
+        enabled: true
+      }
+    ]
+  };
+
+  assert.equal(findUserByIdentifier(multiConfig, "member1")?.id, "u_member");
+  assert.equal(findUserByIdentifier(multiConfig, "MEMBER1@VALHALLA.GG")?.id, "u_member");
+
+  const adminView = sanitizeConfigForClient(multiConfig, multiConfig.users[0]);
+  assert.equal(Array.isArray(adminView.users), true);
+  assert.equal(adminView.users.length, 2);
+
+  const memberView = sanitizeConfigForClient(multiConfig, multiConfig.users[1]);
+  assert.equal(memberView.users, undefined);
+  assert.equal(memberView.currentUser?.username, "member1");
+
+  assert.equal(isValidDiscordWebhookUrl("https://discord.com/api/webhooks/123/abc").valid, true);
+  assert.equal(isValidDiscordWebhookUrl("http://127.0.0.1/api/webhooks/1/2").valid, false);
+  assert.equal(isValidDiscordWebhookUrl("https://evil.com/api/webhooks/1/2").valid, false);
+
+  const channels = resolveChannelsForSection(DEFAULT_CONFIG, "arcadia");
+  assert.equal(channels.length, 1);
+  assert.equal(channels[0].id, "ch_arcadia");
+});

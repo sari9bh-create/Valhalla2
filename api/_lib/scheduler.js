@@ -1,5 +1,5 @@
 export const RIYADH_OFFSET_MS = 3 * 60 * 60 * 1000;
-export const GOLLION_CYCLE_MINUTES = 2880; // 48 hours
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function getRiyadhParts(now = new Date()) {
   const riyadhMs = now.getTime() + RIYADH_OFFSET_MS;
@@ -10,59 +10,155 @@ export function getRiyadhParts(now = new Date()) {
   const dayOfWeek = d.getUTCDay(); // 0 = Sunday .. 6 = Saturday
   const hours = d.getUTCHours();
   const minutes = d.getUTCMinutes();
+  const seconds = d.getUTCSeconds();
   const hhmm = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  const hhmmss = `${hhmm}:${String(seconds).padStart(2, "0")}`;
   const dateStr = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  return { year, month, day, dayOfWeek, hours, minutes, hhmm, dateStr, riyadhMs };
+  return { year, month, day, dayOfWeek, hours, minutes, seconds, hhmm, hhmmss, dateStr, riyadhMs };
 }
 
-export function getGollionCycleInfo(gollionStartIso, now = new Date()) {
-  const startDate = new Date(gollionStartIso);
-  if (Number.isNaN(startDate.getTime())) {
-    return null;
-  }
-  const diffMs = now.getTime() - startDate.getTime();
-  const diffMinutes = Math.floor(diffMs / 60000);
-  if (diffMinutes < 0) {
+export function formatTime12HourAr(hhmm) {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm || "--:--";
+  const [hStr, mStr] = hhmm.split(":");
+  const h24 = Number(hStr);
+  const mm = mStr.padStart(2, "0");
+  const isPm = h24 >= 12;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  const period = isPm ? "مساءً (PM)" : "صباحاً (AM)";
+  return `${String(h12).padStart(2, "0")}:${mm} ${period}`;
+}
+
+export function formatTime12HourCompact(hhmm) {
+  if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm || "--:--";
+  const [hStr, mStr] = hhmm.split(":");
+  const h24 = Number(hStr);
+  const mm = mStr.padStart(2, "0");
+  const isPm = h24 >= 12;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "م" : "ص"}`;
+}
+
+function parseRiyadhDateDayNumber(dateStr) {
+  const m = String(dateStr || "2026-12-09").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return Math.floor(Date.UTC(2026, 11, 9) / DAY_MS);
+  return Math.floor(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) / DAY_MS);
+}
+
+export function getGollionCycleDayInfo(anchorDateStr, now = new Date()) {
+  const riyadh = getRiyadhParts(now);
+  const anchorDayNum = parseRiyadhDateDayNumber(anchorDateStr || "2026-12-09");
+  const currentDayNum = parseRiyadhDateDayNumber(riyadh.dateStr);
+  const diffDays = currentDayNum - anchorDayNum;
+
+  if (diffDays < 0) {
     return {
       started: false,
-      diffMinutes,
       cycleIndex: -1,
-      cycleMinute: -1,
-      minutesUntilStart: Math.abs(diffMinutes),
-      nextCycleInMinutes: Math.abs(diffMinutes)
+      cycleDay: 1,
+      daysUntilStart: Math.abs(diffDays)
     };
   }
-  const cycleIndex = Math.floor(diffMinutes / GOLLION_CYCLE_MINUTES);
-  const cycleMinute = diffMinutes % GOLLION_CYCLE_MINUTES;
-  const nextCycleInMinutes = GOLLION_CYCLE_MINUTES - cycleMinute;
+
+  const cycleIndex = Math.floor(diffDays / 2);
+  const cycleDay = (diffDays % 2) + 1; // 1 or 2
   return {
     started: true,
-    diffMinutes,
     cycleIndex,
-    cycleMinute,
-    minutesUntilStart: 0,
-    nextCycleInMinutes
+    cycleDay,
+    daysUntilStart: 0
   };
 }
 
-export function formatOffsetToRiyadhTime(gollionStartIso, offsetMinutes) {
-  const startDate = new Date(gollionStartIso);
-  if (Number.isNaN(startDate.getTime())) {
-    return { hhmm: "--:--", cycleDay: 1, label: "غير محدد" };
+function makeRiyadhTimestampMs(dayNum, hhmm) {
+  const [hStr, mStr] = String(hhmm || "00:00").split(":");
+  const h = Number(hStr) || 0;
+  const m = Number(mStr) || 0;
+  // Riyadh wall-clock millis minus 3h gives exact epoch ms
+  return dayNum * DAY_MS + h * 3600000 + m * 60000 - RIYADH_OFFSET_MS;
+}
+
+export function computeNextSendAt(msg, config, fromDate = new Date(), isGollion = false) {
+  const fromMs = fromDate.getTime();
+  const riyadh = getRiyadhParts(fromDate);
+  const todayDayNum = parseRiyadhDateDayNumber(riyadh.dateStr);
+  const times = Array.isArray(msg?.times) && msg.times.length > 0 ? msg.times : ["09:00"];
+
+  if (isGollion) {
+    const anchorDayNum = parseRiyadhDateDayNumber(config?.gollionAnchorDate || "2026-12-09");
+    const targetCycleDay = msg?.cycleDay === 2 ? 2 : 1;
+    let bestMs = null;
+
+    // Scan next 6 days to find earliest valid occurrence >= fromMs
+    for (let offsetDay = 0; offsetDay <= 6; offsetDay += 1) {
+      const candidateDayNum = Math.max(anchorDayNum, todayDayNum + offsetDay);
+      const diff = candidateDayNum - anchorDayNum;
+      const candidateCycleDay = (diff % 2) + 1;
+      if (candidateCycleDay !== targetCycleDay) continue;
+
+      for (const t of times) {
+        const ts = makeRiyadhTimestampMs(candidateDayNum, t);
+        if (ts >= fromMs && (bestMs === null || ts < bestMs)) {
+          bestMs = ts;
+        }
+      }
+    }
+    return bestMs ? new Date(bestMs).toISOString() : null;
   }
-  const offset = Number(offsetMinutes) || 0;
-  const targetMs = startDate.getTime() + offset * 60000 + RIYADH_OFFSET_MS;
-  const targetDate = new Date(targetMs);
-  const hh = String(targetDate.getUTCHours()).padStart(2, "0");
-  const mm = String(targetDate.getUTCMinutes()).padStart(2, "0");
-  const startRiyadhDay = Math.floor((startDate.getTime() + RIYADH_OFFSET_MS) / 86400000);
-  const targetRiyadhDay = Math.floor(targetMs / 86400000);
-  const cycleDay = Math.max(1, targetRiyadhDay - startRiyadhDay + 1);
-  return {
-    hhmm: `${hh}:${mm}`,
-    cycleDay,
-    label: `اليوم ${cycleDay} · ${hh}:${mm} (GMT+3)`
-  };
+
+  // Weekly schedule
+  const days = Array.isArray(msg?.days) && msg.days.length > 0 ? msg.days : [];
+  if (days.length === 0) return null;
+
+  let bestMs = null;
+  for (let offsetDay = 0; offsetDay <= 8; offsetDay += 1) {
+    const candidateDayNum = todayDayNum + offsetDay;
+    const candidateDow = (riyadh.dayOfWeek + offsetDay) % 7;
+    if (!days.includes(candidateDow)) continue;
+
+    for (const t of times) {
+      const ts = makeRiyadhTimestampMs(candidateDayNum, t);
+      if (ts >= fromMs && (bestMs === null || ts < bestMs)) {
+        bestMs = ts;
+      }
+    }
+  }
+  return bestMs ? new Date(bestMs).toISOString() : null;
+}
+
+export function computeNextHeartDrawAt(heart, config, fromDate = new Date()) {
+  if (!heart?.enabled) return null;
+  return computeNextSendAt(
+    {
+      cycleDay: heart.cycleDay === 2 ? 2 : 1,
+      times: [heart.drawTime || "20:50"]
+    },
+    config,
+    fromDate,
+    true
+  );
+}
+
+export function reorderSentMessages(messages, sentIdsSet, config, sentAt = new Date(), isGollion = false) {
+  if (!Array.isArray(messages) || !sentIdsSet || sentIdsSet.size === 0) {
+    return messages;
+  }
+  const afterSendDate = new Date(sentAt.getTime() + 60000);
+  const notSent = [];
+  const justSent = [];
+
+  for (const m of messages) {
+    if (sentIdsSet.has(m.id)) {
+      justSent.push({
+        ...m,
+        lastSentAt: sentAt.toISOString(),
+        nextSendAt: computeNextSendAt(m, config, afterSendDate, isGollion)
+      });
+    } else {
+      notSent.push(m);
+    }
+  }
+
+  return [...notSent, ...justSent];
 }
 
 export function drawRandomHeartWinner(pool, randomFn = Math.random) {
@@ -106,7 +202,7 @@ export function isSectionEnabled(config, sectionId) {
 export function evaluateCronTick(config, now = new Date()) {
   const riyadh = getRiyadhParts(now);
   const sentLog = config?.sentLog || {};
-  const gollionInfo = getGollionCycleInfo(config?.gollionStart, now);
+  const gollionInfo = getGollionCycleDayInfo(config?.gollionAnchorDate, now);
 
   const dueWeekly = [];
   for (const msg of config?.weeklyMessages || []) {
@@ -126,24 +222,29 @@ export function evaluateCronTick(config, now = new Date()) {
     for (const msg of config?.gollionMessages || []) {
       if (!msg || !msg.enabled) continue;
       if (!isSectionEnabled(config, msg.channel)) continue;
-      if (Number(msg.offset) !== gollionInfo.cycleMinute) continue;
+      const targetCycleDay = msg.cycleDay === 2 ? 2 : 1;
+      if (targetCycleDay !== gollionInfo.cycleDay) continue;
+      if (!Array.isArray(msg.times) || !msg.times.includes(riyadh.hhmm)) continue;
 
-      const dedupeKey = `g:${msg.id}:c${gollionInfo.cycleIndex}`;
+      const dedupeKey = `g:${msg.id}:c${gollionInfo.cycleIndex}:${riyadh.hhmm}`;
       if (sentLog[dedupeKey]) continue;
 
       dueGollion.push({ msg, dedupeKey, cycleIndex: gollionInfo.cycleIndex });
     }
   }
 
-  // Alliance Heart Raffle evaluation (on 48h Gollion cycle)
+  // Alliance Heart Raffle evaluation (exact Asia/Riyadh cycleDay + drawTime, no Minute Offset)
   let heartAction = null;
   const heart = config?.allianceHeart;
   if (heart?.enabled && isSectionEnabled(config, "heart")) {
     const poolEmpty = !Array.isArray(heart.pool) || heart.pool.length === 0;
+    const targetCycleDay = heart.cycleDay === 2 ? 2 : 1;
+    const targetDrawTime = heart.drawTime || "20:50";
     const isDueMinute =
       gollionInfo &&
       gollionInfo.started &&
-      gollionInfo.cycleMinute === Number(heart.offsetFromGollionStart) &&
+      gollionInfo.cycleDay === targetCycleDay &&
+      riyadh.hhmm === targetDrawTime &&
       heart.lastDrawCycle !== gollionInfo.cycleIndex;
 
     if (isDueMinute) {

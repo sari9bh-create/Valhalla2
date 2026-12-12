@@ -1,0 +1,197 @@
+import { GoogleGenAI, Type } from "@google/genai";
+
+let cachedAi = null;
+
+function getGeminiClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) return null;
+  if (!cachedAi) {
+    cachedAi = new GoogleGenAI({
+      apiKey: apiKey.trim(),
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build"
+        }
+      }
+    });
+  }
+  return cachedAi;
+}
+
+export function detectLanguage(text) {
+  const sample = String(text || "");
+  if (/[\u0600-\u06FF]/.test(sample)) return "ar";
+  if (/[\u0400-\u04FF]/.test(sample)) return "ru";
+  return "en";
+}
+
+async function translateViaGoogleGtx(text, sourceLang, targetLang) {
+  if (!text || !text.trim()) return "";
+  if (sourceLang === targetLang) return text.trim();
+  const url =
+    `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sourceLang)}` +
+    `&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { "User-Agent": "Mozilla/5.0" }
+  });
+  if (!res.ok) {
+    throw new Error(`Translation service error (${res.status})`);
+  }
+  const data = await res.json();
+  if (!Array.isArray(data) || !Array.isArray(data[0])) {
+    throw new Error("Unexpected translation response format");
+  }
+  return data[0]
+    .map((chunk) => (Array.isArray(chunk) ? chunk[0] : ""))
+    .join("")
+    .trim();
+}
+
+export async function translateTitleAndText({ title, text, sourceLang }) {
+  const cleanTitle = String(title || "").trim();
+  const cleanText = String(text || "").trim();
+  const detected = sourceLang || detectLanguage(`${cleanTitle}\n${cleanText}`);
+
+  if (!cleanTitle && !cleanText) {
+    return {
+      sourceLang: detected,
+      translations: {
+        ar: { title: "", text: "" },
+        en: { title: "", text: "" },
+        ru: { title: "", text: "" }
+      }
+    };
+  }
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents:
+          `Translate the following game alliance alert title and message body into Arabic (ar), English (en), and Russian (ru).\n` +
+          `Rules:\n` +
+          `1. Keep the source language (${detected}) accurate and natural, and preserve emojis, formatting, line breaks, and placeholders like {name}.\n` +
+          `2. Do NOT add labels stating whether the mission is individual/solo or group/team.\n` +
+          `3. Return strict JSON with keys ar, en, ru, each having "title" and "text".\n\n` +
+          `Source Title:\n${cleanTitle}\n\nSource Body:\n${cleanText}`,
+        config: {
+          systemInstruction:
+            "You are a precise multilingual localization engine for an international mobile strategy alliance (Arabic, English, Russian). Preserve line breaks and emojis.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              ar: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  text: { type: Type.STRING }
+                },
+                required: ["title", "text"]
+              },
+              en: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  text: { type: Type.STRING }
+                },
+                required: ["title", "text"]
+              },
+              ru: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  text: { type: Type.STRING }
+                },
+                required: ["title", "text"]
+              }
+            },
+            required: ["ar", "en", "ru"]
+          }
+        }
+      });
+
+      const parsed = JSON.parse((response.text ?? "{}").trim());
+      if (parsed?.ar && parsed?.en && parsed?.ru) {
+        return {
+          sourceLang: detected,
+          translations: {
+            ar: {
+              title: detected === "ar" ? cleanTitle : String(parsed.ar.title || cleanTitle).trim(),
+              text: detected === "ar" ? cleanText : String(parsed.ar.text || cleanText).trim()
+            },
+            en: {
+              title: detected === "en" ? cleanTitle : String(parsed.en.title || cleanTitle).trim(),
+              text: detected === "en" ? cleanText : String(parsed.en.text || cleanText).trim()
+            },
+            ru: {
+              title: detected === "ru" ? cleanTitle : String(parsed.ru.title || cleanTitle).trim(),
+              text: detected === "ru" ? cleanText : String(parsed.ru.text || cleanText).trim()
+            }
+          }
+        };
+      }
+    } catch {
+      // Fall through to GTX fallback below
+    }
+  }
+
+  // Fallback via Google Translate GTX endpoint when Gemini key is unavailable on Vercel
+  const langs = ["ar", "en", "ru"];
+  const result = {
+    ar: { title: cleanTitle, text: cleanText },
+    en: { title: cleanTitle, text: cleanText },
+    ru: { title: cleanTitle, text: cleanText }
+  };
+
+  for (const lang of langs) {
+    if (lang === detected) continue;
+    const [tTitle, tText] = await Promise.all([
+      cleanTitle ? translateViaGoogleGtx(cleanTitle, detected, lang) : Promise.resolve(""),
+      cleanText ? translateViaGoogleGtx(cleanText, detected, lang) : Promise.resolve("")
+    ]);
+    result[lang] = {
+      title: tTitle || cleanTitle,
+      text: tText || cleanText
+    };
+  }
+
+  return {
+    sourceLang: detected,
+    translations: result
+  };
+}
+
+export function formatTrilingualDiscordBody({
+  title,
+  text,
+  translations
+}) {
+  const arTitle = String(translations?.ar?.title || title || "").trim();
+  const arText = String(translations?.ar?.text || text || "").trim();
+  const enTitle = String(translations?.en?.title || arTitle).trim();
+  const enText = String(translations?.en?.text || arText).trim();
+  const ruTitle = String(translations?.ru?.title || arTitle).trim();
+  const ruText = String(translations?.ru?.text || arText).trim();
+
+  const arBlock = arTitle ? `${arTitle}\n\n${arText}` : arText;
+  const enBlock = enTitle ? `${enTitle}\n\n${enText}` : enText;
+  const ruBlock = ruTitle ? `${ruTitle}\n\n${ruText}` : ruText;
+
+  return `${arBlock}\n\n\n------\n\n${enBlock}\n\n------\n\n${ruBlock}`;
+}
+
+export function hasCompleteTranslations(msg) {
+  const tr = msg?.translations;
+  if (!tr) return false;
+  return Boolean(
+    tr.ar?.title &&
+      tr.ar?.text &&
+      tr.en?.title &&
+      tr.en?.text &&
+      tr.ru?.title &&
+      tr.ru?.text
+  );
+}
