@@ -68,12 +68,17 @@ export default async function handler(req, res) {
 
     const sentWeeklyIds = new Set();
     const sentGollionIds = new Set();
+    const translatedWeeklyMap = new Map();
+    const translatedGollionMap = new Map();
 
     // 1. Weekly Scheduled Messages (Asia/Riyadh exact minute)
     for (const item of evaluation.dueWeekly) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
       const translations = await resolveTrilingualForDispatch(msg);
+      if (translations && !hasCompleteTranslations(msg)) {
+        translatedWeeklyMap.set(msg.id, translations);
+      }
       const imgs = resolveEffectiveCardImages(msg, section);
 
       const resDispatch = await dispatchMessageToChannels(config, {
@@ -110,6 +115,9 @@ export default async function handler(req, res) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
       const translations = await resolveTrilingualForDispatch(msg);
+      if (translations && !hasCompleteTranslations(msg)) {
+        translatedGollionMap.set(msg.id, translations);
+      }
       const imgs = resolveEffectiveCardImages(msg, section);
 
       const resDispatch = await dispatchMessageToChannels(config, {
@@ -142,12 +150,16 @@ export default async function handler(req, res) {
     }
 
     // Move sent messages to bottom of list and update nextSendAt for their next cycle
-    let nextWeeklyMessages = config.weeklyMessages || [];
+    let nextWeeklyMessages = (config.weeklyMessages || []).map((m) =>
+      translatedWeeklyMap.has(m.id) ? { ...m, translations: translatedWeeklyMap.get(m.id) } : m
+    );
     if (sentWeeklyIds.size > 0) {
       nextWeeklyMessages = reorderSentMessages(nextWeeklyMessages, sentWeeklyIds, config, now, false);
     }
 
-    let nextGollionMessages = config.gollionMessages || [];
+    let nextGollionMessages = (config.gollionMessages || []).map((m) =>
+      translatedGollionMap.has(m.id) ? { ...m, translations: translatedGollionMap.get(m.id) } : m
+    );
     if (sentGollionIds.size > 0) {
       nextGollionMessages = reorderSentMessages(nextGollionMessages, sentGollionIds, config, now, true);
     }

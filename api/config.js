@@ -139,11 +139,15 @@ async function ensureMessagesTranslatedAndScheduled(config) {
           });
           item.sourceLang = tr.sourceLang;
           item.translations = tr.translations;
+          if (hasCompleteTranslations(item)) {
+            delete item.needsTranslation;
+          }
         } catch {
-          // Keep existing/fallback translations if external translation service is unreachable
+          // Keep needsTranslation if external translation service is unreachable
         }
+      } else {
+        delete item.needsTranslation;
       }
-      delete item.needsTranslation;
       delete item.offset;
       item.nextSendAt = computeNextSendAt(item, config, now, isGollion) || item.nextSendAt || null;
       out.push(item);
@@ -635,12 +639,12 @@ export default async function handler(req, res) {
       }
 
       let resolvedTr = translations;
-      if (!resolvedTr) {
+      if (!hasCompleteTranslations({ translations: resolvedTr })) {
         try {
           const tr = await translateTitleAndText({ title: messageTitle || title, text });
           resolvedTr = tr.translations;
         } catch {
-          resolvedTr = null;
+          resolvedTr = translations || null;
         }
       }
 
