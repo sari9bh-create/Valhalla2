@@ -1,6 +1,13 @@
 import React, { useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, Hash, Plus, Send, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Hash, Plus, Save, Send, Trash2 } from "lucide-react";
 import { AppConfig, ChannelConfig } from "../types";
+
+interface ChannelDraft {
+  name: string;
+  webhook: string;
+  sectionId: string;
+  taskId: string;
+}
 
 interface DiscordChannelsViewProps {
   config: AppConfig;
@@ -21,6 +28,9 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
   const [taskId, setTaskId] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [editDrafts, setEditDrafts] = useState<Record<string, ChannelDraft>>({});
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
 
   const sectionsList = useMemo(() => Object.values(config.sections), [config.sections]);
 
@@ -33,6 +43,29 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       .map((m) => ({ id: m.id, name: m.taskName }));
   };
 
+  const validateWebhookInput = (raw: string): string | null => {
+    const clean = raw.trim();
+    if (!clean) return "يرجى إدخال رابط الـ Webhook.";
+    try {
+      const u = new URL(clean);
+      const allowed = new Set([
+        "discord.com",
+        "discordapp.com",
+        "canary.discord.com",
+        "ptb.discord.com"
+      ]);
+      if (u.protocol !== "https:" || !allowed.has(u.hostname.toLowerCase())) {
+        return "يجب أن يكون الرابط رابط Discord Webhook رسمياً يبدأ بـ https://discord.com/api/webhooks/";
+      }
+      if (!u.pathname.startsWith("/api/webhooks/") || u.pathname.split("/").filter(Boolean).length < 4) {
+        return "رابط الـ Webhook غير مكتمل؛ انسخ الرابط كاملاً من Discord.";
+      }
+      return null;
+    } catch {
+      return "صيغة رابط الـ Webhook غير صالحة.";
+    }
+  };
+
   const handleAddChannel = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -40,8 +73,9 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       setFormError("يرجى إدخال اسم القناة.");
       return;
     }
-    if (!webhook.trim().startsWith("https://")) {
-      setFormError("يرجى إدخال رابط Webhook صالح يبدأ بـ https://");
+    const webhookErr = validateWebhookInput(webhook);
+    if (webhookErr) {
+      setFormError(webhookErr);
       return;
     }
 
@@ -63,6 +97,73 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
     onUpdateChannels(
       config.channels.map((ch) => (ch.id === id ? { ...ch, ...patch } : ch))
     );
+  };
+
+  const openEditorForChannel = (ch: ChannelConfig) => {
+    if (expandedId === ch.id) {
+      setExpandedId(null);
+      return;
+    }
+    setEditDrafts((prev) => ({
+      ...prev,
+      [ch.id]: {
+        name: ch.name,
+        webhook: ch.webhook,
+        sectionId: ch.sectionId,
+        taskId: ch.taskId || ""
+      }
+    }));
+    setEditErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[ch.id];
+      return copy;
+    });
+    setExpandedId(ch.id);
+  };
+
+  const updateDraftField = (id: string, patch: Partial<ChannelDraft>) => {
+    setEditDrafts((prev) => {
+      const cur = prev[id];
+      if (!cur) return prev;
+      return { ...prev, [id]: { ...cur, ...patch } };
+    });
+    setEditErrors((prev) => {
+      if (!prev[id]) return prev;
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  };
+
+  const handleSaveChannelDraft = (ch: ChannelConfig) => {
+    const draft = editDrafts[ch.id];
+    if (!draft) return;
+    const cleanName = draft.name.trim();
+    const cleanWebhook = draft.webhook.trim();
+    if (!cleanName) {
+      setEditErrors((prev) => ({ ...prev, [ch.id]: "يرجى إدخال اسم القناة." }));
+      return;
+    }
+    const webhookErr = validateWebhookInput(cleanWebhook);
+    if (webhookErr) {
+      setEditErrors((prev) => ({ ...prev, [ch.id]: webhookErr }));
+      return;
+    }
+
+    handleUpdateOne(ch.id, {
+      name: cleanName,
+      webhook: cleanWebhook,
+      sectionId: draft.sectionId,
+      taskId: draft.taskId
+    });
+    setEditDrafts((prev) => ({
+      ...prev,
+      [ch.id]: { ...draft, name: cleanName, webhook: cleanWebhook }
+    }));
+    setSavedNoticeId(ch.id);
+    window.setTimeout(() => {
+      setSavedNoticeId((cur) => (cur === ch.id ? null : cur));
+    }, 3000);
   };
 
   const handleDeleteOne = (id: string) => {
@@ -199,16 +300,28 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
           <div className="space-y-2.5">
             {config.channels.map((ch) => {
               const isExpanded = expandedId === ch.id;
+              const draft = editDrafts[ch.id];
+              const effectiveSectionId = draft ? draft.sectionId : ch.sectionId;
               const sec = config.sections[ch.sectionId];
-              const sectionTasks = getTasksForSection(ch.sectionId);
+              const sectionTasks = getTasksForSection(effectiveSectionId);
               const specificTask = ch.taskId
-                ? sectionTasks.find((t) => t.id === ch.taskId)?.name
+                ? getTasksForSection(ch.sectionId).find((t) => t.id === ch.taskId)?.name
                 : null;
+              const hasDraftChanges = Boolean(
+                draft &&
+                  (draft.name.trim() !== ch.name ||
+                    draft.webhook.trim() !== ch.webhook ||
+                    draft.sectionId !== ch.sectionId ||
+                    (draft.taskId || "") !== (ch.taskId || ""))
+              );
+              const draftErr = editErrors[ch.id];
 
               return (
                 <article
                   key={ch.id}
-                  className="rounded-xl bg-[#0E1420] border border-slate-800/90 p-3 sm:p-3.5 space-y-3"
+                  className={`rounded-xl bg-[#0E1420] border p-3 sm:p-3.5 space-y-3 ${
+                    hasDraftChanges ? "border-amber-500/50" : "border-slate-800/90"
+                  }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div className="min-w-0 flex-1 space-y-1">
@@ -252,7 +365,19 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                       <button
                         type="button"
                         disabled={testingChannelId === ch.id}
-                        onClick={() => onTestChannel(ch)}
+                        onClick={() =>
+                          onTestChannel(
+                            draft
+                              ? {
+                                  ...ch,
+                                  name: draft.name.trim() || ch.name,
+                                  webhook: draft.webhook.trim(),
+                                  sectionId: draft.sectionId,
+                                  taskId: draft.taskId
+                                }
+                              : ch
+                          )
+                        }
                         aria-label={`اختبار إرسال إلى قناة ${ch.name}`}
                         className="min-h-[34px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] flex items-center gap-1 cursor-pointer"
                       >
@@ -264,7 +389,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                         type="button"
                         aria-expanded={isExpanded}
                         aria-label={`تعديل قناة ${ch.name}`}
-                        onClick={() => setExpandedId(isExpanded ? null : ch.id)}
+                        onClick={() => openEditorForChannel(ch)}
                         className="min-h-[34px] px-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] flex items-center gap-1 cursor-pointer"
                       >
                         <span>{isExpanded ? "إغلاق" : "تعديل"}</span>
@@ -277,7 +402,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                     </div>
                   </div>
 
-                  {isExpanded && (
+                  {isExpanded && draft && (
                     <div className="pt-2.5 border-t border-slate-800/80 space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
@@ -290,8 +415,8 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           <input
                             id={`ch-name-${ch.id}`}
                             type="text"
-                            value={ch.name}
-                            onChange={(e) => handleUpdateOne(ch.id, { name: e.target.value })}
+                            value={draft.name}
+                            onChange={(e) => updateDraftField(ch.id, { name: e.target.value })}
                             className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
                           />
                         </div>
@@ -307,8 +432,8 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                             id={`ch-webhook-${ch.id}`}
                             type="url"
                             dir="ltr"
-                            value={ch.webhook}
-                            onChange={(e) => handleUpdateOne(ch.id, { webhook: e.target.value })}
+                            value={draft.webhook}
+                            onChange={(e) => updateDraftField(ch.id, { webhook: e.target.value })}
                             className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-slate-100 focus:outline-none focus:border-indigo-500"
                           />
                         </div>
@@ -322,9 +447,9 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           </label>
                           <select
                             id={`ch-sec-${ch.id}`}
-                            value={ch.sectionId}
+                            value={draft.sectionId}
                             onChange={(e) =>
-                              handleUpdateOne(ch.id, { sectionId: e.target.value, taskId: "" })
+                              updateDraftField(ch.id, { sectionId: e.target.value, taskId: "" })
                             }
                             className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
                           >
@@ -345,8 +470,8 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           </label>
                           <select
                             id={`ch-task-${ch.id}`}
-                            value={ch.taskId || ""}
-                            onChange={(e) => handleUpdateOne(ch.id, { taskId: e.target.value })}
+                            value={draft.taskId}
+                            onChange={(e) => updateDraftField(ch.id, { taskId: e.target.value })}
                             className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
                           >
                             <option value="">جميع رسائل القسم</option>
@@ -359,7 +484,20 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex justify-between items-center pt-1">
+                      {draftErr && (
+                        <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-[11.5px] text-rose-300">
+                          {draftErr}
+                        </div>
+                      )}
+
+                      {savedNoticeId === ch.id && !hasDraftChanges && (
+                        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-1.5 text-[11px] text-emerald-300 flex items-center gap-1.5">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>تم حفظ رابط القناة وتحديثاتها في قاعدة البيانات.</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap justify-between items-center gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => handleDeleteOne(ch.id)}
@@ -368,13 +506,29 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>حذف القناة</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(null)}
-                          className="min-h-[34px] px-3 rounded-lg bg-slate-800 text-slate-200 text-[11px] cursor-pointer"
-                        >
-                          إغلاق
-                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveChannelDraft(ch)}
+                            className={`min-h-[34px] px-3.5 rounded-lg text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                              hasDraftChanges
+                                ? "bg-amber-500 hover:bg-amber-400 text-slate-950"
+                                : "bg-indigo-600 hover:bg-indigo-500 text-white"
+                            }`}
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>حفظ القناة</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(null)}
+                            className="min-h-[34px] px-3 rounded-lg bg-slate-800 text-slate-200 text-[11px] cursor-pointer"
+                          >
+                            إغلاق
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
