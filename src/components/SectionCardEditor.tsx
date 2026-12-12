@@ -1,7 +1,12 @@
 import React, { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, Palette, Send, ShieldCheck, Sparkles } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronUp, Send, ShieldCheck, Sparkles } from "lucide-react";
 import { SectionConfig } from "../types";
-import { COLOR_PRESETS, colorNumberToHex, hexToColorNumber } from "../utils/clientHelpers";
+import {
+  colorNumberToHex,
+  extractDominantHexFromImage,
+  hexToColorNumber
+} from "../utils/clientHelpers";
+import { ColorPickerField } from "./ColorPickerField";
 import { DiscordEmbedPreview } from "./DiscordEmbedPreview";
 import { ImageField } from "./ImageField";
 
@@ -34,7 +39,27 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [showAdminDefaults, setShowAdminDefaults] = useState(false);
+  const [autoMatchedColor, setAutoMatchedColor] = useState(false);
   const hexColor = colorNumberToHex(previewColor ?? section.color);
+
+  const handleImageWithAutoColor = async (
+    field: "thumbnail" | "image",
+    nextVal: string
+  ) => {
+    const patch: Partial<SectionConfig> = { [field]: nextVal };
+    const effectiveImg =
+      nextVal ||
+      (field === "thumbnail" ? section.defaultThumbnail : section.defaultImage) ||
+      "";
+    if (effectiveImg) {
+      const extracted = await extractDominantHexFromImage(effectiveImg);
+      if (extracted) {
+        patch.color = hexToColorNumber(extracted);
+        setAutoMatchedColor(true);
+      }
+    }
+    onUpdateSection(patch);
+  };
 
   const handleConfirmAdminDefaults = () => {
     if (!isAdmin) return;
@@ -134,64 +159,36 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               </div>
             </div>
 
-            {/* Expanded Color Picker Row */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label
-                  htmlFor={`sec-color-${section.id}`}
-                  className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5"
-                >
-                  <Palette className="w-3.5 h-3.5 text-slate-400" />
-                  <span>لون البطاقة والتمييز البصري</span>
-                </label>
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums" dir="ltr">
-                  {hexColor}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                <input
-                  id={`sec-color-${section.id}`}
-                  type="color"
-                  value={colorNumberToHex(section.color)}
-                  onChange={(e) => onUpdateSection({ color: hexToColorNumber(e.target.value) })}
-                  className="w-8 h-7 rounded-lg bg-[#0B0F17] border border-slate-700 cursor-pointer p-0.5"
-                />
-                {COLOR_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    aria-label={`اختيار اللون ${preset}`}
-                    onClick={() => onUpdateSection({ color: hexToColorNumber(preset) })}
-                    className={`w-5 h-5 rounded-md border transition-transform cursor-pointer ${
-                      colorNumberToHex(section.color) === preset
-                        ? "border-white scale-115 ring-1 ring-white/50"
-                        : "border-white/20 hover:scale-105"
-                    }`}
-                    style={{ backgroundColor: preset }}
-                  />
-                ))}
-              </div>
-            </div>
+            {/* Expanded Color Picker + Color Wheel */}
+            <ColorPickerField
+              id={`sec-color-${section.id}`}
+              label="لون البطاقة والتمييز البصري"
+              valueHex={colorNumberToHex(section.color)}
+              autoMatchedHint={autoMatchedColor}
+              onChangeHex={(hex) => {
+                setAutoMatchedColor(false);
+                onUpdateSection({ color: hexToColorNumber(hex) });
+              }}
+            />
 
             {/* Active / Member-Editable Card Images */}
             <div className="grid grid-cols-1 gap-2.5 pt-0.5">
               <ImageField
                 id={`sec-thumb-${section.id}`}
                 label="الصورة المربعة (Thumbnail)"
-                hint="تُعمم على القسم"
+                hint="تُعمم على القسم وتنسّق اللون"
                 value={section.thumbnail || ""}
                 fallbackDefaultValue={section.defaultThumbnail || ""}
-                onChange={(val) => onUpdateSection({ thumbnail: val })}
+                onChange={(val) => handleImageWithAutoColor("thumbnail", val)}
                 previewShape="square"
               />
               <ImageField
                 id={`sec-img-${section.id}`}
                 label="الصورة السفلية (Image)"
-                hint="تُعمم على القسم"
+                hint="تُعمم على القسم وتنسّق اللون"
                 value={section.image || ""}
                 fallbackDefaultValue={section.defaultImage || ""}
-                onChange={(val) => onUpdateSection({ image: val })}
+                onChange={(val) => handleImageWithAutoColor("image", val)}
                 previewShape="wide"
               />
             </div>

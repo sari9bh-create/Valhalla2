@@ -6,8 +6,8 @@ import {
   Clock,
   Filter,
   Languages,
-  Palette,
   Plus,
+  Save,
   Search,
   Send,
   ShieldCheck,
@@ -24,11 +24,11 @@ import {
   WeeklyMessage
 } from "../types";
 import {
-  COLOR_PRESETS,
   DAY_NAMES_AR,
   DAY_SHORT_AR,
   colorNumberToHex,
   computeNextSendAtClient,
+  extractDominantHexFromImage,
   formatCountdownAr,
   formatIsoDateAr,
   formatTime12HourAr,
@@ -38,16 +38,25 @@ import {
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "../utils/clientHelpers";
+import { ColorPickerField } from "./ColorPickerField";
 import { ImageField } from "./ImageField";
 import { SectionCardEditor } from "./SectionCardEditor";
 import { Time12Picker } from "./Time12Picker";
+
+export interface UpdateConfigOptions {
+  autoSaveImmediate?: boolean;
+  dirtyMessageId?: string;
+}
 
 interface MessagesSectionViewProps {
   section: SectionConfig;
   config: AppConfig;
   isAdmin: boolean;
+  dirtyMessageIds: Set<string>;
+  saving: boolean;
+  onSaveMessage: (msgId: string) => Promise<void>;
   onUpdateSection: (sectionId: string, patch: Partial<SectionConfig>) => void;
-  onUpdateConfig: (updater: (prev: AppConfig) => AppConfig) => void;
+  onUpdateConfig: (updater: (prev: AppConfig) => AppConfig, options?: UpdateConfigOptions) => void;
   onTranslate: (payload: {
     title: string;
     text: string;
@@ -74,6 +83,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   section,
   config,
   isAdmin,
+  dirtyMessageIds,
+  saving,
+  onSaveMessage,
   onUpdateSection,
   onUpdateConfig,
   onTranslate,
@@ -121,21 +133,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   // Translation UI state
   const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
   const [activeLangTab, setActiveLangTab] = useState<Record<string, "ar" | "en" | "ru">>({});
+  const [autoMatchedMsgColor, setAutoMatchedMsgColor] = useState<Record<string, boolean>>({});
   const debounceTimers = useRef<Record<string, number>>({});
 
-  // New message draft state
+  // New message draft state (single primary time picker synced cleanly)
   const [newTaskName, setNewTaskName] = useState("");
   const [newText, setNewText] = useState("");
   const [newDays, setNewDays] = useState<number[]>([1]);
-  const [newTimes, setNewTimes] = useState<string[]>(["09:00"]);
+  const [newTimes, setNewTimes] = useState<string[]>(["20:00"]);
   const [newCycleDay, setNewCycleDay] = useState<1 | 2>(1);
-  const [newTimeInput, setNewTimeInput] = useState("12:00");
   const [newColor, setNewColor] = useState<number>(section.color);
   const [newTranslations, setNewTranslations] = useState<TrilingualTranslations | null>(null);
   const [newTranslating, setNewTranslating] = useState(false);
-
-  // Edit time input helper per message
-  const [editTimeInput, setEditTimeInput] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setNewColor(section.color);
@@ -194,18 +203,58 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     [config.gollionAnchorDate, now]
   );
 
-  const handleUpdateWeeklyMsg = (id: string, patch: Partial<WeeklyMessage>) => {
-    onUpdateConfig((prev) => ({
-      ...prev,
-      weeklyMessages: prev.weeklyMessages.map((m) => (m.id === id ? { ...m, ...patch } : m))
-    }));
+  const handleUpdateWeeklyMsg = (
+    id: string,
+    patch: Partial<WeeklyMessage>,
+    options: UpdateConfigOptions = { dirtyMessageId: id }
+  ) => {
+    onUpdateConfig(
+      (prev) => ({
+        ...prev,
+        weeklyMessages: prev.weeklyMessages.map((m) => (m.id === id ? { ...m, ...patch } : m))
+      }),
+      options
+    );
   };
 
-  const handleUpdateGollionMsg = (id: string, patch: Partial<GollionMessage>) => {
-    onUpdateConfig((prev) => ({
-      ...prev,
-      gollionMessages: prev.gollionMessages.map((m) => (m.id === id ? { ...m, ...patch } : m))
-    }));
+  const handleUpdateGollionMsg = (
+    id: string,
+    patch: Partial<GollionMessage>,
+    options: UpdateConfigOptions = { dirtyMessageId: id }
+  ) => {
+    onUpdateConfig(
+      (prev) => ({
+        ...prev,
+        gollionMessages: prev.gollionMessages.map((m) => (m.id === id ? { ...m, ...patch } : m))
+      }),
+      options
+    );
+  };
+
+  const handleMessageImageWithAutoColor = async (
+    msg: WeeklyMessage | GollionMessage,
+    field: "thumbnail" | "image",
+    nextVal: string
+  ) => {
+    const patch: Partial<WeeklyMessage & GollionMessage> = { [field]: nextVal };
+    const effectiveImg =
+      nextVal ||
+      (field === "thumbnail"
+        ? msg.defaultThumbnail || section.defaultThumbnail
+        : msg.defaultImage || section.defaultImage) ||
+      "";
+    if (effectiveImg) {
+      const extracted = await extractDominantHexFromImage(effectiveImg);
+      if (extracted) {
+        patch.color = hexToColorNumber(extracted);
+        setAutoMatchedMsgColor((prev) => ({ ...prev, [msg.id]: true }));
+      }
+    }
+    if (isGollion) {
+      handleUpdateGollionMsg(msg.id, patch, { dirtyMessageId: msg.id });
+    } else {
+      handleUpdateWeeklyMsg(msg.id, patch, { dirtyMessageId: msg.id });
+    }
   };
 
   const triggerAutoTranslateForMessage = (
@@ -222,17 +271,25 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         const res = await onTranslate({ title: nextTitle, text: nextBody });
         if (res?.translations) {
           if (isGollion) {
-            handleUpdateGollionMsg(msgId, {
-              sourceLang: res.sourceLang,
-              translations: res.translations,
-              needsTranslation: false
-            });
+            handleUpdateGollionMsg(
+              msgId,
+              {
+                sourceLang: res.sourceLang,
+                translations: res.translations,
+                needsTranslation: false
+              },
+              { dirtyMessageId: msgId }
+            );
           } else {
-            handleUpdateWeeklyMsg(msgId, {
-              sourceLang: res.sourceLang,
-              translations: res.translations,
-              needsTranslation: false
-            });
+            handleUpdateWeeklyMsg(
+              msgId,
+              {
+                sourceLang: res.sourceLang,
+                translations: res.translations,
+                needsTranslation: false
+              },
+              { dirtyMessageId: msgId }
+            );
           }
         }
       } finally {
@@ -247,17 +304,25 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       const res = await onTranslate({ title, text });
       if (res?.translations) {
         if (isGollion) {
-          handleUpdateGollionMsg(msgId, {
-            sourceLang: res.sourceLang,
-            translations: res.translations,
-            needsTranslation: false
-          });
+          handleUpdateGollionMsg(
+            msgId,
+            {
+              sourceLang: res.sourceLang,
+              translations: res.translations,
+              needsTranslation: false
+            },
+            { dirtyMessageId: msgId }
+          );
         } else {
-          handleUpdateWeeklyMsg(msgId, {
-            sourceLang: res.sourceLang,
-            translations: res.translations,
-            needsTranslation: false
-          });
+          handleUpdateWeeklyMsg(
+            msgId,
+            {
+              sourceLang: res.sourceLang,
+              translations: res.translations,
+              needsTranslation: false
+            },
+            { dirtyMessageId: msgId }
+          );
         }
       }
     } finally {
@@ -266,17 +331,13 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   };
 
   const handleDeleteMessage = (id: string) => {
-    if (isGollion) {
-      onUpdateConfig((prev) => ({
-        ...prev,
-        gollionMessages: prev.gollionMessages.filter((m) => m.id !== id)
-      }));
-    } else {
-      onUpdateConfig((prev) => ({
-        ...prev,
-        weeklyMessages: prev.weeklyMessages.filter((m) => m.id !== id)
-      }));
-    }
+    onUpdateConfig(
+      (prev) =>
+        isGollion
+          ? { ...prev, gollionMessages: prev.gollionMessages.filter((m) => m.id !== id) }
+          : { ...prev, weeklyMessages: prev.weeklyMessages.filter((m) => m.id !== id) },
+      { autoSaveImmediate: true }
+    );
     if (expandedId === id) setExpandedId(null);
     if (selectedId === id) setSelectedId(null);
   };
@@ -325,17 +386,17 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
           ru: { title: newTaskName.trim(), text: newText.trim() }
         }
       };
-      onUpdateConfig((prev) => ({
-        ...prev,
-        gollionMessages: [...prev.gollionMessages, msg]
-      }));
+      onUpdateConfig(
+        (prev) => ({ ...prev, gollionMessages: [...prev.gollionMessages, msg] }),
+        { autoSaveImmediate: true }
+      );
     } else {
       const msg: WeeklyMessage = {
         id: newId,
         taskName: newTaskName.trim(),
         enabled: true,
         days: newDays.length > 0 ? [...newDays].sort((a, b) => a - b) : [1],
-        times: newTimes.length > 0 ? [...newTimes] : ["09:00"],
+        times: newTimes.length > 0 ? [...newTimes] : ["20:00"],
         channel: section.id,
         taskType: isIndividual ? "individual" : "standard",
         color: newColor,
@@ -352,10 +413,10 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
           ru: { title: newTaskName.trim(), text: newText.trim() }
         }
       };
-      onUpdateConfig((prev) => ({
-        ...prev,
-        weeklyMessages: [...prev.weeklyMessages, msg]
-      }));
+      onUpdateConfig(
+        (prev) => ({ ...prev, weeklyMessages: [...prev.weeklyMessages, msg] }),
+        { autoSaveImmediate: true }
+      );
     }
 
     setNewTaskName("");
@@ -375,6 +436,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         activePreviewMsg.translations
       )
     : `رسالة تجريبية لقسم ${section.name}. أضف رسالة أو اختر مهمة من القائمة بالأسفل لمعاينتها مباشرة باللغات الثلاث.`;
+
+  const newDraftCountdown = useMemo(() => {
+    const dt = computeNextSendAtClient(
+      { days: newDays, times: newTimes, cycleDay: newCycleDay },
+      config.gollionAnchorDate,
+      now,
+      isGollion
+    );
+    return formatCountdownAr(dt, now);
+  }, [newDays, newTimes, newCycleDay, config.gollionAnchorDate, now, isGollion]);
 
   return (
     <div className="space-y-4">
@@ -408,7 +479,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         }
       />
 
-      {/* Gollion 48h Cycle Anchor Box (Zero Minute Offset, Asia/Riyadh Date only) */}
+      {/* Gollion 48h Cycle Anchor Box */}
       {isGollion && (
         <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -417,7 +488,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 دورة فخ الغوليون كل 48 ساعة (توقيت السعودية Asia/Riyadh — نظام 12 ساعة)
               </h3>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                حدد تاريخ بداية الدورة في السعودية، وسيعمل كل تنبيه في يومه المحدد من الدورة (اليوم الأول أو اليوم الثاني) حسب الساعة المحددة بدقة.
+                حدد تاريخ بداية الدورة في السعودية، وسيعمل كل تنبيه في يومه المحدد من الدورة حسب الساعة المحددة بدقة.
               </p>
             </div>
             {gollionCycle.started && (
@@ -441,14 +512,17 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 dir="ltr"
                 value={config.gollionAnchorDate}
                 onChange={(e) =>
-                  onUpdateConfig((prev) => ({ ...prev, gollionAnchorDate: e.target.value }))
+                  onUpdateConfig(
+                    (prev) => ({ ...prev, gollionAnchorDate: e.target.value }),
+                    { autoSaveImmediate: true }
+                  )
                 }
                 className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-slate-100 focus:outline-none focus:border-indigo-500"
               />
             </div>
 
             <div className="text-[11px] text-slate-400 leading-relaxed">
-              تتكرر الدورة تلقائياً كل يومين (48 ساعة) دون الحاجة لأي إزاحة بالدقائق، وتُرسل كل رسالة في توقيتها السعودي المحدد بنظام 12 ساعة (صباحاً/مساءً).
+              تتكرر الدورة تلقائياً كل يومين (48 ساعة)، وتُرسل كل رسالة في توقيتها السعودي المحدد بنظام 12 ساعة (صباحاً/مساءً).
             </div>
           </div>
         </div>
@@ -494,132 +568,145 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="new-msg-name" className="block text-[11.5px] text-slate-300 mb-1">
-                  اسم / عنوان المهمة (بأي لغة: عربي / إنجليزي / روسي)
-                </label>
-                <input
-                  id="new-msg-name"
-                  type="text"
-                  required
-                  value={newTaskName}
-                  onChange={(e) => setNewTaskName(e.target.value)}
-                  placeholder="مثال: قوة التحدي — ترقية البطل"
-                  className="w-full min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
-                />
+            <div>
+              <label htmlFor="new-msg-name" className="block text-[11.5px] text-slate-300 mb-1">
+                اسم / عنوان المهمة (بأي لغة: عربي / إنجليزي / روسي)
+              </label>
+              <input
+                id="new-msg-name"
+                type="text"
+                required
+                value={newTaskName}
+                onChange={(e) => setNewTaskName(e.target.value)}
+                placeholder="مثال: قوة التحدي — ترقية البطل"
+                className="w-full min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            {/* Schedule Summary (Top: Send Time + Remaining Countdown) & Selectors Below */}
+            <div className="rounded-xl bg-[#121826] border border-slate-800 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                <div className="flex items-center gap-2 text-[11.5px]">
+                  <span className="text-slate-400">وقت الرسالة:</span>
+                  <span className="font-mono font-bold text-indigo-300">
+                    {newTimes.map(formatTime12HourAr).join("، ")}
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 text-[11px] font-mono text-emerald-300 tabular-nums">
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>الوقت المتبقي: {newDraftCountdown}</span>
+                </div>
               </div>
 
-              {isGollion ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <span className="block text-[11.5px] text-slate-300 mb-1">
-                    يوم الدورة (كل 48 ساعة) والوقت بتوقيت السعودية
+                  <span className="block text-[11px] text-slate-300 mb-1.5">
+                    اختيار وقت الإرسال (توقيت السعودية)
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="يوم دورة الغوليون"
-                      value={newCycleDay}
-                      onChange={(e) => setNewCycleDay(Number(e.target.value) === 2 ? 2 : 1)}
-                      className="min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
-                    >
-                      <option value={1}>اليوم الأول من الدورة</option>
-                      <option value={2}>اليوم الثاني من الدورة</option>
-                    </select>
                     <Time12Picker
-                      value={newTimes[0] || "21:00"}
-                      onChange={(val) => setNewTimes([val])}
+                      value={newTimes[0] || "20:00"}
+                      onChange={(val) =>
+                        setNewTimes((prev) =>
+                          prev.length <= 1 ? [val] : [val, ...prev.slice(1)]
+                        )
+                      }
                     />
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <span className="block text-[11.5px] text-slate-300 mb-1">
-                    الأوقات بتوقيت السعودية (نظام 12 ساعة)
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {newTimes.map((t, i) => (
-                      <span
-                        key={`${t}-${i}`}
-                        className="inline-flex items-center gap-1 rounded-md bg-slate-800 border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200"
+                    {!isGollion && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newTimes.includes("21:00")) {
+                            setNewTimes([...newTimes, "21:00"]);
+                          }
+                        }}
+                        className="min-h-[32px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10.5px] text-slate-300 cursor-pointer"
                       >
-                        {formatTime12HourCompact(t)}
-                        {newTimes.length > 1 && (
+                        + وقت إضافي
+                      </button>
+                    )}
+                  </div>
+                  {newTimes.length > 1 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {newTimes.map((t, i) => (
+                        <span
+                          key={`${t}-${i}`}
+                          className="inline-flex items-center gap-1 rounded-md bg-slate-800 border border-slate-700 px-2 py-0.5 text-[10.5px] font-mono text-slate-200"
+                        >
+                          {formatTime12HourCompact(t)}
                           <button
                             type="button"
-                            aria-label={`حذف الوقت ${t}`}
                             onClick={() => setNewTimes(newTimes.filter((_, idx) => idx !== i))}
                             className="text-slate-400 hover:text-rose-400 cursor-pointer"
                           >
                             ×
                           </button>
-                        )}
-                      </span>
-                    ))}
-                    <Time12Picker value={newTimeInput} onChange={setNewTimeInput} compact />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (newTimeInput && !newTimes.includes(newTimeInput)) {
-                          setNewTimes([...newTimes, newTimeInput]);
-                        }
-                      }}
-                      className="min-h-[32px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {isGollion ? (
+                  <div>
+                    <label
+                      htmlFor="new-gollion-day"
+                      className="block text-[11px] text-slate-300 mb-1.5"
                     >
-                      + وقت
-                    </button>
+                      يوم الدورة (كل 48 ساعة)
+                    </label>
+                    <select
+                      id="new-gollion-day"
+                      value={newCycleDay}
+                      onChange={(e) => setNewCycleDay(Number(e.target.value) === 2 ? 2 : 1)}
+                      className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
+                    >
+                      <option value={1}>اليوم الأول من الدورة</option>
+                      <option value={2}>اليوم الثاني من الدورة</option>
+                    </select>
                   </div>
-                </div>
-              )}
-            </div>
-
-            {!isGollion && (
-              <div>
-                <span className="block text-[11.5px] text-slate-300 mb-1.5">أيام الإرسال</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {[0, 1, 2, 3, 4, 5, 6].map((d) => {
-                    const active = newDays.includes(d);
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() =>
-                          setNewDays((prev) =>
-                            prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]
-                          )
-                        }
-                        className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
-                          active
-                            ? "bg-indigo-600 border-indigo-500 text-white"
-                            : "bg-[#121826] border-slate-700 text-slate-400 hover:text-slate-200"
-                        }`}
-                      >
-                        {DAY_NAMES_AR[d]}
-                      </button>
-                    );
-                  })}
-                </div>
+                ) : (
+                  <div>
+                    <span className="block text-[11px] text-slate-300 mb-1.5">أيام الإرسال</span>
+                    <div className="flex flex-wrap gap-1">
+                      {[0, 1, 2, 3, 4, 5, 6].map((d) => {
+                        const active = newDays.includes(d);
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() =>
+                              setNewDays((prev) =>
+                                prev.includes(d)
+                                  ? prev.length > 1
+                                    ? prev.filter((x) => x !== d)
+                                    : prev
+                                  : [...prev, d].sort((a, b) => a - b)
+                              )
+                            }
+                            className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
+                              active
+                                ? "bg-indigo-600 border-indigo-500 text-white"
+                                : "bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {DAY_SHORT_AR[d]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-
-            {/* New Message Color Accent */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-slate-300 flex items-center gap-1">
-                <Palette className="w-3.5 h-3.5 text-slate-400" />
-                <span>لون البطاقة:</span>
-              </span>
-              {COLOR_PRESETS.slice(0, 10).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={`لون الرسالة ${c}`}
-                  onClick={() => setNewColor(hexToColorNumber(c))}
-                  className={`w-5 h-5 rounded-md border cursor-pointer ${
-                    colorNumberToHex(newColor) === c ? "border-white scale-110" : "border-white/20"
-                  }`}
-                  style={{ backgroundColor: c }}
-                />
-              ))}
             </div>
+
+            {/* New Message Color Accent + Color Wheel */}
+            <ColorPickerField
+              label="لون البطاقة"
+              valueHex={colorNumberToHex(newColor)}
+              onChangeHex={(hex) => setNewColor(hexToColorNumber(hex))}
+              compact
+            />
 
             <div>
               <label htmlFor="new-msg-text" className="block text-[11.5px] text-slate-300 mb-1">
@@ -766,6 +853,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             {filteredMessages.map(({ msg, nextDt }) => {
               const isExpanded = expandedId === msg.id;
               const isSelected = (expandedId || selectedId) === msg.id;
+              const isDirty = dirtyMessageIds.has(msg.id);
               const gm = isGollion ? (msg as GollionMessage) : null;
               const wm = !isGollion ? (msg as WeeklyMessage) : null;
               const msgHex = colorNumberToHex(msg.color ?? section.color);
@@ -775,13 +863,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               const isIndividualTask =
                 msg.taskType === "individual" || msg.taskName.includes("الزعيم مجموعة");
               const msgImgs = resolveEffectiveCardImagesClient(msg, section);
+              const formattedTimesList = (msg.times || []).map(formatTime12HourAr).join("، ");
 
               return (
                 <article
                   key={msg.id}
                   style={{ borderRightColor: msgHex }}
                   className={`rounded-xl border border-r-4 transition-colors ${
-                    isSelected
+                    isDirty
+                      ? "bg-[#171E2E] border-amber-500/50"
+                      : isSelected
                       ? "bg-[#161E31] border-indigo-500/45"
                       : "bg-[#0E1420] border-slate-800/90 hover:border-slate-700"
                   }`}
@@ -850,7 +941,19 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
+                      {isDirty && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => onSaveMessage(msg.id)}
+                          className="min-h-[34px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>{saving ? "جارٍ الحفظ..." : "حفظ التعديل"}</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         role="switch"
@@ -858,8 +961,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         aria-label={`تبديل حالة ${msg.taskName}`}
                         onClick={() =>
                           isGollion
-                            ? handleUpdateGollionMsg(msg.id, { enabled: !msg.enabled })
-                            : handleUpdateWeeklyMsg(msg.id, { enabled: !msg.enabled })
+                            ? handleUpdateGollionMsg(
+                                msg.id,
+                                { enabled: !msg.enabled },
+                                { autoSaveImmediate: true }
+                              )
+                            : handleUpdateWeeklyMsg(
+                                msg.id,
+                                { enabled: !msg.enabled },
+                                { autoSaveImmediate: true }
+                              )
                         }
                         className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
                           msg.enabled
@@ -947,7 +1058,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                           />
                         </div>
 
-                        {!isGollion ? (
+                        {!isGollion && (
                           <div>
                             <label
                               htmlFor={`edit-sec-${msg.id}`}
@@ -972,153 +1083,182 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                 ))}
                             </select>
                           </div>
-                        ) : (
-                          <div>
-                            <span className="block text-[11px] text-slate-300 mb-1">
-                              يوم الدورة (كل 48 ساعة) والوقت
+                        )}
+                      </div>
+
+                      {/* Top: Message Send Time + Remaining Countdown, Bottom: Direct Time & Day Selectors */}
+                      <div className="rounded-xl bg-[#0B0F17] border border-slate-800 p-3 space-y-3">
+                        {/* Upper Summary Row: Send Time & Remaining Time Side by Side */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+                            <span className="text-slate-400">وقت الرسالة:</span>
+                            <span className="font-mono font-bold text-indigo-300">
+                              {formattedTimesList}
                             </span>
-                            <div className="flex flex-wrap items-center gap-2">
+                            {gm ? (
+                              <span className="text-[11px] text-amber-300">
+                                ({gm.cycleDay === 2 ? "اليوم الثاني من الدورة" : "اليوم الأول من الدورة"})
+                              </span>
+                            ) : wm ? (
+                              <span className="text-[11px] text-slate-400">
+                                ({wm.days.map((d) => DAY_SHORT_AR[d]).join("، ")})
+                              </span>
+                            ) : null}
+                          </div>
+
+                          <div
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-mono tabular-nums border ${
+                              msg.enabled
+                                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                                : "bg-slate-800 border-slate-700 text-slate-400"
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>الوقت المتبقي لإرسالها: {countdownText}</span>
+                          </div>
+                        </div>
+
+                        {/* Lower Controls Row: Change Send Time & Day */}
+                        {gm ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <span className="block text-[11px] text-slate-300 mb-1.5">
+                                تغيير وقت الإرسال (توقيت السعودية)
+                              </span>
+                              <Time12Picker
+                                value={gm.times[0] || "21:00"}
+                                onChange={(val) =>
+                                  handleUpdateGollionMsg(msg.id, { times: [val] })
+                                }
+                              />
+                            </div>
+
+                            <div>
+                              <label
+                                htmlFor={`edit-gollion-day-${msg.id}`}
+                                className="block text-[11px] text-slate-300 mb-1.5"
+                              >
+                                تغيير يوم الدورة (كل 48 ساعة)
+                              </label>
                               <select
-                                aria-label="يوم دورة الغوليون"
-                                value={gm?.cycleDay || 1}
+                                id={`edit-gollion-day-${msg.id}`}
+                                value={gm.cycleDay || 1}
                                 onChange={(e) =>
                                   handleUpdateGollionMsg(msg.id, {
                                     cycleDay: Number(e.target.value) === 2 ? 2 : 1
                                   })
                                 }
-                                className="min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
+                                className="w-full min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
                               >
                                 <option value={1}>اليوم الأول من الدورة</option>
                                 <option value={2}>اليوم الثاني من الدورة</option>
                               </select>
-                              <Time12Picker
-                                value={gm?.times[0] || "21:00"}
-                                onChange={(val) => handleUpdateGollionMsg(msg.id, { times: [val] })}
-                              />
                             </div>
                           </div>
-                        )}
-                      </div>
-
-                      {/* Card Accent Color Selection per Message */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] text-slate-300 flex items-center gap-1">
-                          <Palette className="w-3.5 h-3.5 text-slate-400" />
-                          <span>لون هذه البطاقة:</span>
-                        </span>
-                        <input
-                          type="color"
-                          aria-label={`تخصيص لون ${msg.taskName}`}
-                          value={msgHex}
-                          onChange={(e) => {
-                            const c = hexToColorNumber(e.target.value);
-                            if (isGollion) handleUpdateGollionMsg(msg.id, { color: c });
-                            else handleUpdateWeeklyMsg(msg.id, { color: c });
-                          }}
-                          className="w-7 h-6 rounded bg-[#0B0F17] border border-slate-700 cursor-pointer"
-                        />
-                        {COLOR_PRESETS.slice(0, 12).map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            aria-label={`اختيار لون ${c}`}
-                            onClick={() => {
-                              const num = hexToColorNumber(c);
-                              if (isGollion) handleUpdateGollionMsg(msg.id, { color: num });
-                              else handleUpdateWeeklyMsg(msg.id, { color: num });
-                            }}
-                            className={`w-4 h-4 rounded-sm border cursor-pointer ${
-                              msgHex === c ? "border-white scale-115" : "border-white/20"
-                            }`}
-                            style={{ backgroundColor: c }}
-                          />
-                        ))}
-                      </div>
-
-                      {wm && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div>
-                            <span className="block text-[11px] text-slate-300 mb-1.5">أيام الإرسال</span>
-                            <div className="flex flex-wrap gap-1">
-                              {[0, 1, 2, 3, 4, 5, 6].map((d) => {
-                                const active = wm.days.includes(d);
-                                return (
-                                  <button
-                                    key={d}
-                                    type="button"
-                                    onClick={() => {
-                                      const nextDays = active
-                                        ? wm.days.filter((x) => x !== d)
-                                        : [...wm.days, d].sort((a, b) => a - b);
-                                      if (nextDays.length > 0) {
-                                        handleUpdateWeeklyMsg(msg.id, { days: nextDays });
-                                      }
-                                    }}
-                                    className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer ${
-                                      active
-                                        ? "bg-indigo-600 border-indigo-500 text-white"
-                                        : "bg-[#0B0F17] border-slate-700 text-slate-400"
-                                    }`}
-                                  >
-                                    {DAY_SHORT_AR[d]}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <div>
-                            <span className="block text-[11px] text-slate-300 mb-1.5">
-                              الأوقات بتوقيت السعودية (نظام 12 ساعة)
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {wm.times.map((t, idx) => (
-                                <span
-                                  key={`${t}-${idx}`}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F17] border border-slate-700 px-2 py-1 text-[11px] font-mono text-slate-200"
-                                >
-                                  {formatTime12HourAr(t)}
-                                  {wm.times.length > 1 && (
-                                    <button
-                                      type="button"
-                                      aria-label={`إزالة الوقت ${t}`}
-                                      onClick={() =>
+                        ) : wm ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <span className="block text-[11px] text-slate-300 mb-1.5">
+                                تغيير وقت الإرسال (نظام 12 ساعة)
+                              </span>
+                              <div className="space-y-2">
+                                {wm.times.map((t, idx) => (
+                                  <div key={`${msg.id}-t-${idx}`} className="flex flex-wrap items-center gap-1.5">
+                                    <Time12Picker
+                                      compact
+                                      value={t}
+                                      onChange={(val) => {
+                                        const nextTimes = wm.times.map((oldT, i) =>
+                                          i === idx ? val : oldT
+                                        );
                                         handleUpdateWeeklyMsg(msg.id, {
-                                          times: wm.times.filter((_, i) => i !== idx)
-                                        })
-                                      }
-                                      className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                                          times: Array.from(new Set(nextTimes)).sort()
+                                        });
+                                      }}
+                                    />
+                                    {wm.times.length > 1 && (
+                                      <button
+                                        type="button"
+                                        aria-label={`إزالة الوقت ${t}`}
+                                        onClick={() =>
+                                          handleUpdateWeeklyMsg(msg.id, {
+                                            times: wm.times.filter((_, i) => i !== idx)
+                                          })
+                                        }
+                                        className="min-h-[32px] px-2 rounded-lg bg-rose-500/10 text-rose-300 text-[11px] cursor-pointer"
+                                      >
+                                        حذف
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const candidate = wm.times.includes("12:00") ? "18:00" : "12:00";
+                                    if (!wm.times.includes(candidate)) {
+                                      handleUpdateWeeklyMsg(msg.id, {
+                                        times: [...wm.times, candidate].sort()
+                                      });
+                                    }
+                                  }}
+                                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10.5px] text-slate-300 cursor-pointer"
+                                >
+                                  + إضافة وقت آخر في اليوم
+                                </button>
+                              </div>
+                            </div>
+
+                            <div>
+                              <span className="block text-[11px] text-slate-300 mb-1.5">
+                                تغيير أيام الإرسال
+                              </span>
+                              <div className="flex flex-wrap gap-1">
+                                {[0, 1, 2, 3, 4, 5, 6].map((d) => {
+                                  const active = wm.days.includes(d);
+                                  return (
+                                    <button
+                                      key={d}
+                                      type="button"
+                                      onClick={() => {
+                                        const nextDays = active
+                                          ? wm.days.filter((x) => x !== d)
+                                          : [...wm.days, d].sort((a, b) => a - b);
+                                        if (nextDays.length > 0) {
+                                          handleUpdateWeeklyMsg(msg.id, { days: nextDays });
+                                        }
+                                      }}
+                                      className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer ${
+                                        active
+                                          ? "bg-indigo-600 border-indigo-500 text-white"
+                                          : "bg-[#121826] border-slate-700 text-slate-400"
+                                      }`}
                                     >
-                                      ×
+                                      {DAY_SHORT_AR[d]}
                                     </button>
-                                  )}
-                                </span>
-                              ))}
-                              <Time12Picker
-                                compact
-                                value={editTimeInput[msg.id] || "12:00"}
-                                onChange={(val) =>
-                                  setEditTimeInput((prev) => ({ ...prev, [msg.id]: val }))
-                                }
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextT = editTimeInput[msg.id] || "12:00";
-                                  if (!wm.times.includes(nextT)) {
-                                    handleUpdateWeeklyMsg(msg.id, {
-                                      times: [...wm.times, nextT].sort()
-                                    });
-                                  }
-                                }}
-                                className="min-h-[32px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 cursor-pointer"
-                              >
-                                + وقت
-                              </button>
+                                  );
+                                })}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      )}
+                        ) : null}
+                      </div>
+
+                      {/* Card Accent Color Selection per Message (Expanded Swatches + Color Wheel) */}
+                      <ColorPickerField
+                        id={`msg-color-${msg.id}`}
+                        label="لون هذه البطاقة"
+                        valueHex={msgHex}
+                        autoMatchedHint={Boolean(autoMatchedMsgColor[msg.id])}
+                        compact
+                        onChangeHex={(hex) => {
+                          setAutoMatchedMsgColor((prev) => ({ ...prev, [msg.id]: false }));
+                          const c = hexToColorNumber(hex);
+                          if (isGollion) handleUpdateGollionMsg(msg.id, { color: c });
+                          else handleUpdateWeeklyMsg(msg.id, { color: c });
+                        }}
+                      />
 
                       {/* Primary Source Text Editor */}
                       <div>
@@ -1229,32 +1369,28 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Per-Message Card Images (Member Override + Admin Base Default Fallback) */}
+                      {/* Per-Message Card Images (Member Override + Admin Base Default Fallback + Auto Color Match) */}
                       <div className="space-y-2.5 pt-1">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <ImageField
                             id={`msg-thumb-${msg.id}`}
                             label="صورة Thumbnail للمهمة"
-                            hint="الحذف يعيد صورة الـ Admin الأساسية"
+                            hint="الحذف يعيد الأساسية · تنسّق اللون"
                             value={msg.thumbnail || ""}
                             fallbackDefaultValue={msg.defaultThumbnail || section.defaultThumbnail || ""}
                             onChange={(val) =>
-                              isGollion
-                                ? handleUpdateGollionMsg(msg.id, { thumbnail: val })
-                                : handleUpdateWeeklyMsg(msg.id, { thumbnail: val })
+                              handleMessageImageWithAutoColor(msg, "thumbnail", val)
                             }
                             previewShape="square"
                           />
                           <ImageField
                             id={`msg-img-${msg.id}`}
                             label="صورة Image السفلية للمهمة"
-                            hint="الحذف يعيد صورة الـ Admin الأساسية"
+                            hint="الحذف يعيد الأساسية · تنسّق اللون"
                             value={msg.image || ""}
                             fallbackDefaultValue={msg.defaultImage || section.defaultImage || ""}
                             onChange={(val) =>
-                              isGollion
-                                ? handleUpdateGollionMsg(msg.id, { image: val })
-                                : handleUpdateWeeklyMsg(msg.id, { image: val })
+                              handleMessageImageWithAutoColor(msg, "image", val)
                             }
                             previewShape="wide"
                           />
@@ -1278,8 +1414,11 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                     defaultImage: msgImgs.image,
                                     defaultImagesConfirmed: Boolean(msgImgs.thumbnail || msgImgs.image)
                                   };
-                                  if (isGollion) handleUpdateGollionMsg(msg.id, patch);
-                                  else handleUpdateWeeklyMsg(msg.id, patch);
+                                  if (isGollion) {
+                                    handleUpdateGollionMsg(msg.id, patch, { autoSaveImmediate: true });
+                                  } else {
+                                    handleUpdateWeeklyMsg(msg.id, patch, { autoSaveImmediate: true });
+                                  }
                                 }}
                                 className="min-h-[30px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[10.5px] font-semibold cursor-pointer"
                               >
@@ -1294,8 +1433,11 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                       defaultImage: "",
                                       defaultImagesConfirmed: false
                                     };
-                                    if (isGollion) handleUpdateGollionMsg(msg.id, patch);
-                                    else handleUpdateWeeklyMsg(msg.id, patch);
+                                    if (isGollion) {
+                                      handleUpdateGollionMsg(msg.id, patch, { autoSaveImmediate: true });
+                                    } else {
+                                      handleUpdateWeeklyMsg(msg.id, patch, { autoSaveImmediate: true });
+                                    }
                                   }}
                                   className="min-h-[30px] px-2 rounded-lg bg-rose-500/10 text-rose-300 text-[10.5px] cursor-pointer"
                                 >
@@ -1316,7 +1458,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center justify-between pt-2 border-t border-slate-800/70">
+                      {/* Card Footer Actions (Save Button + Delete + Collapse) */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
                         <button
                           type="button"
                           onClick={() => handleDeleteMessage(msg.id)}
@@ -1326,13 +1469,27 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                           <span>حذف الرسالة</span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => setExpandedId(null)}
-                          className="min-h-[34px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
-                        >
-                          طي التفاصيل
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {isDirty && (
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => onSaveMessage(msg.id)}
+                              className="min-h-[34px] px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>{saving ? "جارٍ الحفظ..." : "حفظ التعديل"}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(null)}
+                            className="min-h-[34px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                          >
+                            طي التفاصيل
+                          </button>
+                        </div>
                       </div>
                     </div>
                   )}
