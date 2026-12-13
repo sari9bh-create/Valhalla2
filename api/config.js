@@ -124,14 +124,31 @@ function protectAdminDefaultImagesForMember(existingConfig, incomingConfig) {
 
 async function ensureMessagesTranslatedAndScheduled(config) {
   const now = new Date();
+  const deadlineMs = Date.now() + 2500;
+  let remainingTranslations = 2;
+
+  const normalizeItem = (msg, isGollion) => {
+    const item = { ...msg };
+    if (item.channel === "events" || item.channel === "turbo" || String(item.taskName || "").includes("الزعيم مجموعة")) {
+      item.taskType = "individual";
+    }
+    delete item.offset;
+    item.nextSendAt = computeNextSendAt(item, config, now, isGollion) || item.nextSendAt || null;
+    return item;
+  };
+
   const processList = async (list, isGollion) => {
     const out = [];
     for (const msg of list || []) {
-      let item = { ...msg };
-      if (item.channel === "events" || item.channel === "turbo" || String(item.taskName || "").includes("الزعيم مجموعة")) {
-        item.taskType = "individual";
-      }
-      if (item.needsTranslation || !hasCompleteTranslations(item)) {
+      const item = normalizeItem(msg, isGollion);
+      const complete = hasCompleteTranslations(item);
+      const shouldTranslateNow =
+        Boolean(item.needsTranslation) &&
+        remainingTranslations > 0 &&
+        Date.now() < deadlineMs;
+
+      if (shouldTranslateNow) {
+        remainingTranslations -= 1;
         try {
           const tr = await translateTitleAndText({
             title: item.taskName,
@@ -144,13 +161,12 @@ async function ensureMessagesTranslatedAndScheduled(config) {
             delete item.needsTranslation;
           }
         } catch {
-          // Keep needsTranslation if external translation service is unreachable
+          // Stop further external translation attempts on this save request if rate-limited/unreachable
+          remainingTranslations = 0;
         }
-      } else {
+      } else if (complete) {
         delete item.needsTranslation;
       }
-      delete item.offset;
-      item.nextSendAt = computeNextSendAt(item, config, now, isGollion) || item.nextSendAt || null;
       out.push(item);
     }
     return out;
