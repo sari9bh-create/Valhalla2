@@ -1,24 +1,8 @@
-import { TrilingualTranslations } from "../types";
+import { DAY_NAMES_BY_LANG, DAY_SHORT_BY_LANG } from "../i18n";
+import { DashboardLang, TrilingualTranslations } from "../types";
 
-export const DAY_NAMES_AR: Record<number, string> = {
-  0: "الأحد",
-  1: "الإثنين",
-  2: "الثلاثاء",
-  3: "الأربعاء",
-  4: "الخميس",
-  5: "الجمعة",
-  6: "السبت"
-};
-
-export const DAY_SHORT_AR: Record<number, string> = {
-  0: "أحد",
-  1: "إثن",
-  2: "ثلا",
-  3: "أرب",
-  4: "خمي",
-  5: "جمع",
-  6: "سبت"
-};
+export const DAY_NAMES_AR: Record<number, string> = DAY_NAMES_BY_LANG.ar;
+export const DAY_SHORT_AR: Record<number, string> = DAY_SHORT_BY_LANG.ar;
 
 export const COLOR_PRESETS = [
   "#E74C3C",
@@ -62,26 +46,33 @@ export function hexToColorNumber(hex: string): number {
 }
 
 export function formatTime12HourAr(hhmm: string): string {
+  return formatTime12HourLoc(hhmm, "ar");
+}
+
+export function formatTime12HourLoc(hhmm: string, lang: DashboardLang = "ar"): string {
   if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm || "--:--";
   const [hStr, mStr] = hhmm.split(":");
   const h24 = Number(hStr);
   const mm = mStr.padStart(2, "0");
   const isPm = h24 >= 12;
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  if (lang === "en") return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "PM" : "AM"}`;
+  if (lang === "ru") return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "PM" : "AM"}`;
   return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "مساءً (PM)" : "صباحاً (AM)"}`;
 }
 
-export function formatTime12HourCompact(hhmm: string): string {
+export function formatTime12HourCompact(hhmm: string, lang: DashboardLang = "ar"): string {
   if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm || "--:--";
   const [hStr, mStr] = hhmm.split(":");
   const h24 = Number(hStr);
   const mm = mStr.padStart(2, "0");
   const isPm = h24 >= 12;
   const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
-  return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "م" : "ص"}`;
+  if (lang === "ar") return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "م" : "ص"}`;
+  return `${String(h12).padStart(2, "0")}:${mm} ${isPm ? "PM" : "AM"}`;
 }
 
-export function getRiyadhNowParts(date = new Date()) {
+export function getRiyadhNowParts(date = new Date(), lang: DashboardLang = "ar") {
   const riyadhMs = date.getTime() + RIYADH_OFFSET_MS;
   const d = new Date(riyadhMs);
   const dayOfWeek = d.getUTCDay();
@@ -94,12 +85,12 @@ export function getRiyadhNowParts(date = new Date()) {
 
   const isPm = h24 >= 12;
   const h12 = String(h24 % 12 === 0 ? 12 : h24 % 12).padStart(2, "0");
-  const periodLabel = isPm ? "مساءً" : "صباحاً";
+  const periodLabel = lang === "ar" ? (isPm ? "مساءً" : "صباحاً") : isPm ? "PM" : "AM";
   const periodShort = isPm ? "PM" : "AM";
 
   return {
     dayOfWeek,
-    dayName: DAY_NAMES_AR[dayOfWeek],
+    dayName: DAY_NAMES_BY_LANG[lang][dayOfWeek],
     hhmm: `${String(h24).padStart(2, "0")}:${mm}`,
     time12: `${h12}:${mm}:${ss} ${periodLabel}`,
     time12Short: `${h12}:${mm} ${periodShort}`,
@@ -183,10 +174,15 @@ export function computeNextSendAtClient(
   return bestMs ? new Date(bestMs) : null;
 }
 
-export function formatCountdownAr(targetDate: Date | string | null, now = new Date()): string {
-  if (!targetDate) return "غير مجدول";
+export function formatCountdownAr(
+  targetDate: Date | string | null,
+  now = new Date(),
+  lang: DashboardLang = "ar"
+): string {
+  const noneLabel = lang === "en" ? "Unscheduled" : lang === "ru" ? "Нет графика" : "غير مجدول";
+  if (!targetDate) return noneLabel;
   const targetMs = typeof targetDate === "string" ? new Date(targetDate).getTime() : targetDate.getTime();
-  if (Number.isNaN(targetMs)) return "غير مجدول";
+  if (Number.isNaN(targetMs)) return noneLabel;
   const diffSec = Math.max(0, Math.floor((targetMs - now.getTime()) / 1000));
   const days = Math.floor(diffSec / 86400);
   const hours = Math.floor((diffSec % 86400) / 3600);
@@ -198,7 +194,8 @@ export function formatCountdownAr(targetDate: Date | string | null, now = new Da
   const sPad = String(secs).padStart(2, "0");
 
   if (days > 0) {
-    return `${days}ي ${hPad}:${mPad}:${sPad}`;
+    const dayUnit = lang === "en" ? "d" : lang === "ru" ? "д" : "ي";
+    return `${days}${dayUnit} ${hPad}:${mPad}:${sPad}`;
   }
   return `${hPad}:${mPad}:${sPad}`;
 }
@@ -239,8 +236,10 @@ export function resolveEffectiveCardImagesClient(
     section?.defaultImage ||
     "";
 
-  const thumbnailIsDefault = !item?.thumbnail && Boolean(item?.defaultThumbnail || section?.defaultThumbnail) && !section?.thumbnail;
-  const imageIsDefault = !item?.image && Boolean(item?.defaultImage || section?.defaultImage) && !section?.image;
+  const thumbnailIsDefault =
+    !item?.thumbnail && Boolean(item?.defaultThumbnail || section?.defaultThumbnail) && !section?.thumbnail;
+  const imageIsDefault =
+    !item?.image && Boolean(item?.defaultImage || section?.defaultImage) && !section?.image;
 
   return { thumbnail, image, thumbnailIsDefault, imageIsDefault };
 }
@@ -263,10 +262,20 @@ export function parseBulkNamesClient(rawText: string, existingPool: string[], de
   return result;
 }
 
-export function formatMinutesToDurationAr(totalMinutes: number): string {
+export function formatMinutesToDurationAr(totalMinutes: number, lang: DashboardLang = "ar"): string {
   const m = Math.max(0, Math.round(totalMinutes));
   const hours = Math.floor(m / 60);
   const mins = m % 60;
+  if (lang === "en") {
+    if (hours === 0) return `${mins} min`;
+    if (mins === 0) return `${hours} hr`;
+    return `${hours}h ${mins}m`;
+  }
+  if (lang === "ru") {
+    if (hours === 0) return `${mins} мин`;
+    if (mins === 0) return `${hours} ч`;
+    return `${hours}ч ${mins}м`;
+  }
   if (hours === 0) return `${mins} دقيقة`;
   if (mins === 0) return `${hours} ساعة`;
   return `${hours} س و ${mins} د`;
@@ -301,19 +310,20 @@ export async function readAndCompressImageFile(file: File, maxDimension = 720): 
   });
 }
 
-export function formatIsoDateAr(iso: string): string {
+export function formatIsoDateAr(iso: string, lang: DashboardLang = "ar"): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
+  const locale = lang === "en" ? "en-US" : lang === "ru" ? "ru-RU" : "ar-SA";
   try {
-    return new Intl.DateTimeFormat("ar-SA", {
+    return new Intl.DateTimeFormat(locale, {
       timeZone: "Asia/Riyadh",
       dateStyle: "medium",
       timeStyle: "short",
       hour12: true
     }).format(d);
   } catch {
-    return formatTime12HourAr(getRiyadhNowParts(d).hhmm);
+    return formatTime12HourLoc(getRiyadhNowParts(d, lang).hhmm, lang);
   }
 }
 
@@ -340,7 +350,6 @@ export async function extractDominantHexFromImage(imageSrc: string): Promise<str
         ctx.drawImage(img, 0, 0, size, size);
         const { data } = ctx.getImageData(0, 0, size, size);
 
-        // Bucket colors & weight by saturation so vibrant subject colors beat dark/white borders
         const buckets = new Map<string, { r: number; g: number; b: number; score: number; count: number }>();
 
         for (let i = 0; i < data.length; i += 4) {
@@ -356,11 +365,7 @@ export async function extractDominantHexFromImage(imageSrc: string): Promise<str
           const sat = max === 0 ? 0 : delta / max;
           const lum = (max + min) / 510;
 
-          // Ignore near-black / near-white unless no vibrant colors exist
-          const weight =
-            lum < 0.08 || lum > 0.94
-              ? 0.08
-              : 0.25 + sat * 2.8;
+          const weight = lum < 0.08 || lum > 0.94 ? 0.08 : 0.25 + sat * 2.8;
 
           const key = `${r >> 5}-${g >> 5}-${b >> 5}`;
           const prev = buckets.get(key) || { r: 0, g: 0, b: 0, score: 0, count: 0 };
@@ -398,4 +403,3 @@ export async function extractDominantHexFromImage(imageSrc: string): Promise<str
     img.src = src;
   });
 }
-
