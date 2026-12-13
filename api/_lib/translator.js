@@ -1,21 +1,24 @@
 import { GoogleGenAI, Type } from "@google/genai";
 
-let cachedAi = null;
+const aiClients = new Map();
 
-function getGeminiClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !apiKey.trim()) return null;
-  if (!cachedAi) {
-    cachedAi = new GoogleGenAI({
-      apiKey: apiKey.trim(),
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build"
+function getGeminiClient(customApiKey = "") {
+  const apiKey = String(customApiKey || process.env.GEMINI_API_KEY || "").trim();
+  if (!apiKey) return null;
+  if (!aiClients.has(apiKey)) {
+    aiClients.set(
+      apiKey,
+      new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
         }
-      }
-    });
+      })
+    );
   }
-  return cachedAi;
+  return aiClients.get(apiKey);
 }
 
 export function detectLanguage(text) {
@@ -82,7 +85,7 @@ async function translateSingleFree(text, sourceLang, targetLang) {
   }
 }
 
-export async function translateTitleAndText({ title, text, sourceLang }) {
+export async function translateTitleAndText({ title, text, sourceLang, apiKey }) {
   const cleanTitle = String(title || "").trim();
   const cleanText = String(text || "").trim();
   const detected = sourceLang || detectLanguage(`${cleanTitle}\n${cleanText}`);
@@ -98,7 +101,7 @@ export async function translateTitleAndText({ title, text, sourceLang }) {
     };
   }
 
-  const ai = getGeminiClient();
+  const ai = getGeminiClient(apiKey);
   if (ai) {
     try {
       const response = await Promise.race([

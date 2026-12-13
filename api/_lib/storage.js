@@ -1,6 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, DEFAULT_USERS } from "./defaultConfig.js";
+import {
+  canInviteUsers,
+  canManageSection,
+  canManageSupervisors,
+  hasFullAccess,
+  normalizeAssignedSections,
+  normalizePermissions
+} from "./rbac.js";
 import { RIYADH_OFFSET_MS } from "./scheduler.js";
 
 const CONFIG_KEY = "alliance_discord_dashboard:config:v1";
@@ -149,24 +157,45 @@ export function mergeWithDefaults(raw) {
     adminUser.email = mergedAuth.email;
   }
   users = users.map((u) => {
-    const cleanUser = { ...u };
+    const cleanUser = {
+      ...u,
+      title: typeof u.title === "string" ? u.title : u.role === "admin" ? "القائد الأعلى" : "",
+      avatar: typeof u.avatar === "string" ? u.avatar : "",
+      assignedSections: normalizeAssignedSections(u.assignedSections),
+      permissions: normalizePermissions(u.permissions, u.role)
+    };
     if (cleanUser.passwordHash && cleanUser.password) {
       delete cleanUser.password;
     }
     return cleanUser;
   });
 
-  // Merge sections
+  // Merge sections (preserve deletions explicitly if raw.sections was provided, while ensuring defaults exist if missing)
   const mergedSections = {};
-  const rawSections = raw.sections && typeof raw.sections === "object" ? raw.sections : {};
-  for (const key of new Set([...Object.keys(base.sections), ...Object.keys(rawSections)])) {
+  const rawSections = raw.sections && typeof raw.sections === "object" ? raw.sections : null;
+  const sectionKeys = rawSections
+    ? Object.keys(rawSections)
+    : Object.keys(base.sections);
+  for (const key of sectionKeys) {
     const defSec = base.sections[key] || {};
-    const curSec = rawSections[key] || {};
+    const curSec = (rawSections && rawSections[key]) || {};
     mergedSections[key] = {
       ...defSec,
       ...curSec,
-      defaultThumbnail: typeof curSec.defaultThumbnail === "string" ? curSec.defaultThumbnail : defSec.defaultThumbnail || "",
-      defaultImage: typeof curSec.defaultImage === "string" ? curSec.defaultImage : defSec.defaultImage || "",
+      id: curSec.id || defSec.id || key,
+      createdBy: curSec.createdBy || defSec.createdBy || "admin",
+      translationApiKey:
+        typeof curSec.translationApiKey === "string"
+          ? curSec.translationApiKey
+          : defSec.translationApiKey || "",
+      defaultThumbnail:
+        typeof curSec.defaultThumbnail === "string"
+          ? curSec.defaultThumbnail
+          : defSec.defaultThumbnail || "",
+      defaultImage:
+        typeof curSec.defaultImage === "string"
+          ? curSec.defaultImage
+          : defSec.defaultImage || "",
       defaultImagesConfirmed: Boolean(curSec.defaultImagesConfirmed)
     };
   }
@@ -210,6 +239,8 @@ export function mergeWithDefaults(raw) {
     ...base,
     ...raw,
     siteName: "إدارة تنبيهات Valhalla",
+    siteTranslationApiKey:
+      typeof raw.siteTranslationApiKey === "string" ? raw.siteTranslationApiKey : "",
     auth: {
       username: adminUser.username,
       email: adminUser.email,
@@ -232,14 +263,29 @@ export function mergeWithDefaults(raw) {
   return merged;
 }
 
-export function sanitizeUserPublic(u) {
+export function sanitizeUserPublic(u, viewer = null) {
   if (!u) return null;
+  const targetRole = u.role === "admin" ? "admin" : "member";
+  const isSelf = Boolean(viewer && viewer.id === u.id);
+  const viewerIsPrimaryAdmin = viewer?.role === "admin";
+  const viewerCanManageUsers =
+    hasFullAccess(viewer) || canInviteUsers(viewer) || canManageSupervisors(viewer);
+
+  // Strict privacy: Primary Admin's email and username are NEVER exposed to anyone except Primary Admin themselves
+  const hidePrivateContact =
+    (targetRole === "admin" && !viewerIsPrimaryAdmin) ||
+    (!isSelf && !viewerIsPrimaryAdmin && !viewerCanManageUsers);
+
   return {
     id: u.id,
-    role: u.role === "admin" ? "admin" : "member",
+    role: targetRole,
     name: u.name || u.username,
-    username: u.username,
-    email: u.email || "",
+    title: typeof u.title === "string" ? u.title : targetRole === "admin" ? "القائد الأعلى" : "",
+    username: hidePrivateContact ? "" : u.username || "",
+    email: hidePrivateContact ? "" : u.email || "",
+    avatar: typeof u.avatar === "string" ? u.avatar : "",
+    assignedSections: normalizeAssignedSections(u.assignedSections),
+    permissions: normalizePermissions(u.permissions, targetRole),
     enabled: u.enabled !== false,
     createdAt: u.createdAt || null,
     updatedAt: u.updatedAt || null
@@ -257,12 +303,29 @@ export function sanitizeConfigForClient(config, currentUser = null) {
   // Never expose passwords or hashes to any client
   delete safe.auth;
 
-  if (role === "admin") {
-    safe.users = (Array.isArray(safe.users) ? safe.users : []).map(sanitizeUserPublic);
-  } else {
-    // Members cannot see Admin or other members' personal data
-    delete safe.users;
+  // Global translation key: only Admin can read/edit the raw key string
+  safe.hasGlobalTranslationKey = Boolean(String(config?.siteTranslationApiKey || "").trim());
+  if (role !== "admin") {
+    safe.siteTranslationApiKey = "";
   }
+
+  // Per-section translation API key: visible only to Admin, fullAccess, or assigned section supervisors
+  const nextSections = {};
+  for (const [secId, sec] of Object.entries(safe.sections || {})) {
+    const canManage = canManageSection(currentUser, sec, secId);
+    const hasCustomKey = Boolean(String(sec?.translationApiKey || "").trim());
+    nextSections[secId] = {
+      ...sec,
+      hasTranslationApiKey: hasCustomKey,
+      translationApiKey: canManage ? sec?.translationApiKey || "" : ""
+    };
+  }
+  safe.sections = nextSections;
+
+  // Member directory visible for role/avatar/privilege badges, with strict Admin privacy redaction
+  safe.users = (Array.isArray(safe.users) ? safe.users : []).map((u) =>
+    sanitizeUserPublic(u, currentUser)
+  );
 
   const adminRecord = (config.users || []).find((u) => u.role === "admin");
   const isDefaultAdminCreds =
@@ -270,7 +333,7 @@ export function sanitizeConfigForClient(config, currentUser = null) {
 
   return {
     ...safe,
-    currentUser: sanitizeUserPublic(currentUser),
+    currentUser: sanitizeUserPublic(currentUser, currentUser),
     auth: {
       username: currentUser?.username || "",
       isDefaultCredentials: role === "admin" ? isDefaultAdminCreds : false
