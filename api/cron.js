@@ -19,6 +19,7 @@ import {
   saveCronPing
 } from "./_lib/storage.js";
 import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
+import { resolveTranslationApiKey } from "./_lib/rbac.js";
 
 function sendJson(res, status, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
@@ -36,15 +37,17 @@ function pruneSentLog(sentLog) {
   return Object.fromEntries(entries.slice(0, 300));
 }
 
-async function resolveTrilingualForDispatch(msg) {
+async function resolveTrilingualForDispatch(msg, config) {
   if (hasCompleteTranslations(msg)) {
     return msg.translations;
   }
   try {
+    const apiKey = resolveTranslationApiKey(config, msg.channel);
     const tr = await translateTitleAndText({
       title: msg.taskName,
       text: msg.text,
-      sourceLang: msg.sourceLang
+      sourceLang: msg.sourceLang,
+      apiKey
     });
     return tr.translations;
   } catch {
@@ -113,7 +116,7 @@ export default async function handler(req, res) {
     for (const item of evaluation.dueWeekly) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
-      const translations = await resolveTrilingualForDispatch(msg);
+      const translations = await resolveTrilingualForDispatch(msg, config);
       if (translations && !hasCompleteTranslations(msg)) {
         translatedWeeklyMap.set(msg.id, translations);
       }
@@ -152,7 +155,7 @@ export default async function handler(req, res) {
     for (const item of evaluation.dueGollion) {
       const { msg, dedupeKey } = item;
       const section = config.sections?.[msg.channel] || {};
-      const translations = await resolveTrilingualForDispatch(msg);
+      const translations = await resolveTrilingualForDispatch(msg, config);
       if (translations && !hasCompleteTranslations(msg)) {
         translatedGollionMap.set(msg.id, translations);
       }

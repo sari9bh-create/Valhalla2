@@ -34,6 +34,19 @@ import {
   saveSessionRecord
 } from "./_lib/storage.js";
 import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
+import {
+  canCreateSection,
+  canInviteUsers,
+  canManageSection,
+  canManageSupervisors,
+  evaluateSectionDeletePermission,
+  hasDuplicateMemberName,
+  hasFullAccess,
+  isPrimaryAdmin,
+  normalizeAssignedSections,
+  normalizePermissions,
+  resolveTranslationApiKey
+} from "./_lib/rbac.js";
 
 function sendJson(res, status, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
@@ -66,60 +79,152 @@ async function readBody(req) {
   }
 }
 
-function protectAdminDefaultImagesForMember(existingConfig, incomingConfig) {
-  const safe = { ...incomingConfig };
-
-  // Protect section default images
-  const nextSections = {};
+function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
+  const full = hasFullAccess(currentUser);
+  const primaryAdmin = isPrimaryAdmin(currentUser);
   const existingSections = existingConfig.sections || {};
   const incSections = incomingConfig.sections || {};
-  for (const key of new Set([...Object.keys(existingSections), ...Object.keys(incSections)])) {
-    const oldSec = existingSections[key] || {};
-    const newSec = incSections[key] || oldSec;
+
+  // Build nextSections preserving existing authorization and createdBy
+  const nextSections = {};
+  for (const key of Object.keys(incSections)) {
+    const oldSec = existingSections[key];
+    const newSec = incSections[key];
+    if (!oldSec) {
+      // Newly created section
+      nextSections[key] = {
+        ...newSec,
+        id: key,
+        createdBy: primaryAdmin ? "admin" : currentUser.id,
+        translationApiKey: typeof newSec.translationApiKey === "string" ? newSec.translationApiKey : "",
+        defaultThumbnail: primaryAdmin ? newSec.defaultThumbnail || "" : "",
+        defaultImage: primaryAdmin ? newSec.defaultImage || "" : "",
+        defaultImagesConfirmed: primaryAdmin ? Boolean(newSec.defaultImagesConfirmed) : false
+      };
+      continue;
+    }
+
+    if (!full && !canManageSection(currentUser, oldSec, key)) {
+      // Unauthorized user cannot edit this section at all
+      nextSections[key] = { ...oldSec };
+      continue;
+    }
+
     nextSections[key] = {
+      ...oldSec,
       ...newSec,
-      defaultThumbnail: oldSec.defaultThumbnail || "",
-      defaultImage: oldSec.defaultImage || "",
-      defaultImagesConfirmed: Boolean(oldSec.defaultImagesConfirmed)
+      id: key,
+      createdBy: oldSec.createdBy || "admin",
+      translationApiKey:
+        typeof newSec.translationApiKey === "string"
+          ? newSec.translationApiKey
+          : oldSec.translationApiKey || "",
+      defaultThumbnail: primaryAdmin ? newSec.defaultThumbnail ?? oldSec.defaultThumbnail ?? "" : oldSec.defaultThumbnail || "",
+      defaultImage: primaryAdmin ? newSec.defaultImage ?? oldSec.defaultImage ?? "" : oldSec.defaultImage || "",
+      defaultImagesConfirmed: primaryAdmin
+        ? Boolean(newSec.defaultImagesConfirmed)
+        : Boolean(oldSec.defaultImagesConfirmed)
     };
   }
-  safe.sections = nextSections;
 
-  // Protect message default images
-  const protectList = (oldList, newList) => {
-    const oldById = new Map((oldList || []).map((m) => [m.id, m]));
-    return (newList || []).map((m) => {
-      const prev = oldById.get(m.id);
-      if (!prev) {
-        return {
-          ...m,
-          defaultThumbnail: "",
-          defaultImage: "",
-          defaultImagesConfirmed: false
-        };
+  const canManageTargetSection = (secId) => {
+    if (full) return true;
+    const secObj = nextSections[secId] || existingSections[secId];
+    return canManageSection(currentUser, secObj, secId);
+  };
+
+  // Protect messages in unauthorized sections & protect Admin default images for non-primary-admin
+  const protectMessageList = (oldList, newList) => {
+    const oldArr = Array.isArray(oldList) ? oldList : [];
+    const newArr = Array.isArray(newList) ? newList : [];
+    const oldById = new Map(oldArr.map((m) => [m.id, m]));
+
+    if (full && primaryAdmin) {
+      return newArr;
+    }
+
+    const result = [];
+    const seenIds = new Set();
+
+    // Keep all old messages in sections this user CANNOT manage untouched
+    for (const oldMsg of oldArr) {
+      if (!canManageTargetSection(oldMsg.channel)) {
+        result.push(oldMsg);
+        seenIds.add(oldMsg.id);
       }
-      return {
-        ...m,
-        defaultThumbnail: prev.defaultThumbnail || "",
-        defaultImage: prev.defaultImage || "",
-        defaultImagesConfirmed: Boolean(prev.defaultImagesConfirmed)
-      };
-    });
+    }
+
+    // Accept changes/additions only for sections this user CAN manage
+    for (const m of newArr) {
+      if (!m || !m.id || seenIds.has(m.id)) continue;
+      const prev = oldById.get(m.id);
+      const targetChannel = m.channel;
+      if (!canManageTargetSection(targetChannel)) {
+        continue;
+      }
+      if (prev && !canManageTargetSection(prev.channel)) {
+        continue;
+      }
+      seenIds.add(m.id);
+      if (!primaryAdmin) {
+        result.push({
+          ...m,
+          defaultThumbnail: prev?.defaultThumbnail || "",
+          defaultImage: prev?.defaultImage || "",
+          defaultImagesConfirmed: Boolean(prev?.defaultImagesConfirmed)
+        });
+      } else {
+        result.push(m);
+      }
+    }
+
+    return result;
   };
 
-  safe.weeklyMessages = protectList(existingConfig.weeklyMessages, incomingConfig.weeklyMessages);
-  safe.gollionMessages = protectList(existingConfig.gollionMessages, incomingConfig.gollionMessages);
+  // Protect channels in unauthorized sections
+  const oldChannels = Array.isArray(existingConfig.channels) ? existingConfig.channels : [];
+  const newChannels = Array.isArray(incomingConfig.channels) ? incomingConfig.channels : [];
+  let nextChannels = newChannels;
+  if (!full) {
+    nextChannels = [
+      ...oldChannels.filter((ch) => !canManageTargetSection(ch.sectionId)),
+      ...newChannels.filter((ch) => canManageTargetSection(ch.sectionId))
+    ];
+  }
 
+  // Protect allianceHeart & gollionAnchorDate
   const oldHeart = existingConfig.allianceHeart || {};
-  const newHeart = incomingConfig.allianceHeart || {};
-  safe.allianceHeart = {
-    ...newHeart,
-    defaultThumbnail: oldHeart.defaultThumbnail || "",
-    defaultImage: oldHeart.defaultImage || "",
-    defaultImagesConfirmed: Boolean(oldHeart.defaultImagesConfirmed)
-  };
+  const newHeart = incomingConfig.allianceHeart || oldHeart;
+  const nextHeart = !canManageTargetSection("heart")
+    ? oldHeart
+    : primaryAdmin
+    ? newHeart
+    : {
+        ...newHeart,
+        defaultThumbnail: oldHeart.defaultThumbnail || "",
+        defaultImage: oldHeart.defaultImage || "",
+        defaultImagesConfirmed: Boolean(oldHeart.defaultImagesConfirmed)
+      };
 
-  return safe;
+  const canChangeAnchor =
+    full || canManageTargetSection("gollion") || canManageTargetSection("heart");
+
+  return {
+    ...incomingConfig,
+    siteTranslationApiKey: primaryAdmin
+      ? typeof incomingConfig.siteTranslationApiKey === "string"
+        ? incomingConfig.siteTranslationApiKey.trim()
+        : existingConfig.siteTranslationApiKey || ""
+      : existingConfig.siteTranslationApiKey || "",
+    gollionAnchorDate: canChangeAnchor
+      ? incomingConfig.gollionAnchorDate || existingConfig.gollionAnchorDate
+      : existingConfig.gollionAnchorDate,
+    sections: nextSections,
+    channels: nextChannels,
+    weeklyMessages: protectMessageList(existingConfig.weeklyMessages, incomingConfig.weeklyMessages),
+    gollionMessages: protectMessageList(existingConfig.gollionMessages, incomingConfig.gollionMessages),
+    allianceHeart: nextHeart
+  };
 }
 
 async function ensureMessagesTranslatedAndScheduled(config) {
@@ -150,10 +255,12 @@ async function ensureMessagesTranslatedAndScheduled(config) {
       if (shouldTranslateNow) {
         remainingTranslations -= 1;
         try {
+          const apiKey = resolveTranslationApiKey(config, item.channel);
           const tr = await translateTitleAndText({
             title: item.taskName,
             text: item.text,
-            sourceLang: item.sourceLang
+            sourceLang: item.sourceLang,
+            apiKey
           });
           item.sourceLang = tr.sourceLang;
           item.translations = tr.translations;
@@ -358,25 +465,35 @@ export default async function handler(req, res) {
       return sendJson(res, 401, { ok: false, error: "انتهت الجلسة أو غير مصرح بها. يرجى تسجيل الدخول مجدداً." });
     }
     const currentUser = auth.user;
-    const isAdmin = currentUser.role === "admin";
+    const isAdmin = isPrimaryAdmin(currentUser);
+    const hasFull = hasFullAccess(currentUser);
 
     if (action === "translate") {
       const title = String(body?.title || "");
       const text = String(body?.text || "");
       const sourceLang = body?.sourceLang;
-      const result = await translateTitleAndText({ title, text, sourceLang });
+      const sectionId = String(body?.sectionId || "");
+      const apiKey = resolveTranslationApiKey(config, sectionId);
+      const result = await translateTitleAndText({ title, text, sourceLang, apiKey });
       return sendJson(res, 200, { ok: true, ...result });
     }
 
     if (action === "update_credentials" || action === "update_profile") {
       const currentPassword = String(body?.currentPassword || "");
       const newUsername = String(body?.newUsername || currentUser.username).trim();
-      const newEmail = String(body?.newEmail || currentUser.email || "").trim();
+      const newEmail = String(body?.newEmail || currentUser.email || "").trim().toLowerCase();
       const newName = String(body?.newName || currentUser.name || "").trim();
+      const newTitle =
+        body?.newTitle !== undefined ? String(body.newTitle).trim() : currentUser.title || "";
+      const newAvatar =
+        body?.newAvatar !== undefined ? String(body.newAvatar).trim() : currentUser.avatar || "";
       const newPassword = String(body?.newPassword || "");
 
       if (!verifyPassword(currentPassword, currentUser)) {
         return sendJson(res, 403, { ok: false, error: "كلمة المرور الحالية غير صحيحة." });
+      }
+      if (!newName) {
+        return sendJson(res, 400, { ok: false, error: "يرجى إدخال الاسم الظاهر." });
       }
       if (newUsername.length < 2) {
         return sendJson(res, 400, { ok: false, error: "اسم المستخدم يجب أن يكون حرفين على الأقل." });
@@ -387,8 +504,18 @@ export default async function handler(req, res) {
       if (newPassword && newPassword.length < 3) {
         return sendJson(res, 400, { ok: false, error: "كلمة المرور الجديدة يجب أن تكون 3 أحرف على الأقل." });
       }
+      if (newAvatar.length > 350_000) {
+        return sendJson(res, 400, { ok: false, error: "حجم الصورة الرمزية كبير جداً." });
+      }
 
-      // Check uniqueness across other users
+      if (hasDuplicateMemberName(config.users, newName, currentUser.id)) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "هذا الاسم مستخدم بالفعل لعضو آخر؛ يجب أن يتميز كل عضو باسم مختلف."
+        });
+      }
+
+      // Check username/email uniqueness across other users
       const conflict = (config.users || []).find(
         (u) =>
           u.id !== currentUser.id &&
@@ -403,7 +530,9 @@ export default async function handler(req, res) {
         if (u.id !== currentUser.id) return u;
         const updatedUser = {
           ...u,
-          name: newName || newUsername,
+          name: newName,
+          title: newTitle,
+          avatar: newAvatar,
           username: newUsername,
           email: newEmail,
           updatedAt: new Date().toISOString()
@@ -432,20 +561,31 @@ export default async function handler(req, res) {
       });
     }
 
-    // Admin-only User Management
+    // Create Member / Invite (Primary Admin, Full Access, or Supervisor with canInviteUsers)
     if (action === "create_user") {
-      if (!isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "صلاحية إنشاء الحسابات مخصصة للـ Admin فقط." });
+      if (!canInviteUsers(currentUser)) {
+        return sendJson(res, 403, { ok: false, error: "ليس لديك صلاحية دعوة أو إنشاء أعضاء جدد." });
       }
       const name = String(body?.name || "").trim();
+      const title = String(body?.title || "").trim();
       const username = String(body?.username || "").trim();
       const email = String(body?.email || "").trim().toLowerCase();
       const password = String(body?.password || "");
+      const avatar = String(body?.avatar || "").trim();
 
       if (!name || username.length < 2 || !email.includes("@") || password.length < 3) {
         return sendJson(res, 400, {
           ok: false,
           error: "يرجى إدخال الاسم، اسم المستخدم، البريد الإلكتروني، وكلمة مرور (3 أحرف على الأقل)."
+        });
+      }
+      if (avatar.length > 350_000) {
+        return sendJson(res, 400, { ok: false, error: "حجم الصورة الرمزية كبير جداً." });
+      }
+      if (hasDuplicateMemberName(config.users, name)) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "هذا الاسم مستخدم بالفعل لعضو آخر؛ يجب أن يتميز كل عضو باسم فريد."
         });
       }
 
@@ -458,14 +598,27 @@ export default async function handler(req, res) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مسجل مسبقاً." });
       }
 
+      // CRITICAL ZERO-PERMISSION INVITE RULE:
+      // Any member invited/created by a non-primary-admin supervisor starts with ZERO sections and ZERO permissions
+      // until explicitly granted access by the primary Admin / Manager!
+      const grantedSections = isAdmin ? normalizeAssignedSections(body?.assignedSections) : [];
+      const grantedPermissions = isAdmin
+        ? normalizePermissions(body?.permissions, "member")
+        : normalizePermissions({}, "member");
+
       const newUser = {
         id: `usr_${Date.now()}`,
         role: "member",
         name,
+        title,
         username,
         email,
+        avatar,
+        assignedSections: grantedSections,
+        permissions: grantedPermissions,
         passwordHash: hashPassword(password),
         enabled: true,
+        invitedBy: currentUser.id,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -482,19 +635,25 @@ export default async function handler(req, res) {
     }
 
     if (action === "update_user") {
-      if (!isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "صلاحية تعديل الأعضاء مخصصة للـ Admin فقط." });
+      const canManageUsers = isAdmin || hasFull || canManageSupervisors(currentUser);
+      if (!canManageUsers) {
+        return sendJson(res, 403, { ok: false, error: "ليس لديك صلاحية تعديل الأعضاء والمشرفين." });
       }
       const targetId = String(body?.userId || "");
       const target = (config.users || []).find((u) => u.id === targetId);
       if (!target) {
         return sendJson(res, 404, { ok: false, error: "المستخدم غير موجود." });
       }
+      if (target.role === "admin") {
+        return sendJson(res, 403, { ok: false, error: "حساب الـ Admin الأساسي محمي ولا يمكن تعديله من هنا." });
+      }
 
       const name = body?.name !== undefined ? String(body.name).trim() : target.name;
+      const title = body?.title !== undefined ? String(body.title).trim() : target.title || "";
       const username = body?.username !== undefined ? String(body.username).trim() : target.username;
       const email = body?.email !== undefined ? String(body.email).trim().toLowerCase() : target.email;
-      const enabled = target.role === "admin" ? true : body?.enabled !== undefined ? Boolean(body.enabled) : target.enabled;
+      const avatar = body?.avatar !== undefined ? String(body.avatar).trim() : target.avatar || "";
+      const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : target.enabled;
       const password = String(body?.password || "");
 
       if (!name || username.length < 2 || !email.includes("@")) {
@@ -502,6 +661,15 @@ export default async function handler(req, res) {
       }
       if (password && password.length < 3) {
         return sendJson(res, 400, { ok: false, error: "كلمة المرور يجب أن تكون 3 أحرف على الأقل." });
+      }
+      if (avatar.length > 350_000) {
+        return sendJson(res, 400, { ok: false, error: "حجم الصورة الرمزية كبير جداً." });
+      }
+      if (hasDuplicateMemberName(config.users, name, targetId)) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "هذا الاسم مستخدم بالفعل لعضو آخر؛ يجب أن يتميز كل عضو باسم مختلف."
+        });
       }
 
       const conflict = (config.users || []).find(
@@ -514,13 +682,28 @@ export default async function handler(req, res) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مستخدم لحساب آخر." });
       }
 
+      const nextAssignedSections =
+        body?.assignedSections !== undefined
+          ? normalizeAssignedSections(body.assignedSections)
+          : normalizeAssignedSections(target.assignedSections);
+
+      // Only Primary Admin or Full-Access manager can toggle fullAccess / canManageSupervisors / canInviteUsers
+      const nextPermissions =
+        body?.permissions !== undefined && (isAdmin || hasFull)
+          ? normalizePermissions(body.permissions, "member")
+          : normalizePermissions(target.permissions, "member");
+
       const nextUsers = (config.users || []).map((u) => {
         if (u.id !== targetId) return u;
         const nextU = {
           ...u,
           name,
+          title,
           username,
           email,
+          avatar,
+          assignedSections: nextAssignedSections,
+          permissions: nextPermissions,
           enabled,
           updatedAt: new Date().toISOString()
         };
@@ -540,8 +723,8 @@ export default async function handler(req, res) {
     }
 
     if (action === "delete_user") {
-      if (!isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "صلاحية حذف الأعضاء مخصصة للـ Admin فقط." });
+      if (!isAdmin && !hasFull) {
+        return sendJson(res, 403, { ok: false, error: "صلاحية حذف الأعضاء مخصصة للمدير أو ذوي الصلاحيات الكاملة فقط." });
       }
       const targetId = String(body?.userId || "");
       const target = (config.users || []).find((u) => u.id === targetId);
@@ -568,6 +751,31 @@ export default async function handler(req, res) {
         return sendJson(res, 400, { ok: false, error: "بيانات الإعدادات غير صالحة." });
       }
 
+      // Check section deletions strictly before accepting config
+      const existingSectionKeys = Object.keys(config.sections || {});
+      const incomingSectionsObj = incoming.sections && typeof incoming.sections === "object" ? incoming.sections : config.sections;
+      const deletedSectionIds = existingSectionKeys.filter((k) => !(k in incomingSectionsObj));
+
+      for (const delId of deletedSectionIds) {
+        const verdict = evaluateSectionDeletePermission(currentUser, config.sections[delId], config);
+        if (!verdict.allowed) {
+          return sendJson(res, 403, {
+            ok: false,
+            error: verdict.reason || "لا تملك صلاحية حذف هذا القسم."
+          });
+        }
+      }
+
+      const newlyAddedKeys = Object.keys(incomingSectionsObj).filter(
+        (k) => !(k in (config.sections || {}))
+      );
+      if (newlyAddedKeys.length > 0 && !canCreateSection(currentUser)) {
+        return sendJson(res, 403, {
+          ok: false,
+          error: "لا تملك صلاحية إنشاء أقسام جديدة حالياً؛ بانتظار منحك الصلاحية من المدير (Admin)."
+        });
+      }
+
       if (Array.isArray(incoming.channels)) {
         for (const ch of incoming.channels) {
           if (ch?.webhook && String(ch.webhook).trim()) {
@@ -582,25 +790,54 @@ export default async function handler(req, res) {
         }
       }
 
-      // Enforce RBAC: members cannot touch users, auth, or Admin-confirmed base/default card images
-      if (!isAdmin) {
-        incoming = protectAdminDefaultImagesForMember(config, incoming);
+      incoming = enforceMemberSectionRbac(config, incoming, currentUser);
+
+      // Cascade delete any messages, channels, and user section assignments for approved deleted sections
+      let nextUsers = [...(config.users || [])];
+      if (deletedSectionIds.length > 0) {
+        const deletedSet = new Set(deletedSectionIds);
+        incoming.weeklyMessages = (incoming.weeklyMessages || []).filter((m) => !deletedSet.has(m.channel));
+        incoming.gollionMessages = (incoming.gollionMessages || []).filter((m) => !deletedSet.has(m.channel));
+        incoming.channels = (incoming.channels || []).filter((ch) => !deletedSet.has(ch.sectionId));
+        nextUsers = nextUsers.map((u) => ({
+          ...u,
+          assignedSections: normalizeAssignedSections(u.assignedSections).filter((sid) => !deletedSet.has(sid))
+        }));
+      }
+
+      // Auto-register any newly created section into creator's assignedSections if not fullAccess
+      const newlyCreatedSectionIds = Object.keys(incoming.sections || {}).filter(
+        (k) => !(k in (config.sections || {}))
+      );
+      if (newlyCreatedSectionIds.length > 0 && !hasFull) {
+        nextUsers = nextUsers.map((u) =>
+          u.id === currentUser.id
+            ? {
+                ...u,
+                assignedSections: normalizeAssignedSections([
+                  ...(u.assignedSections || []),
+                  ...newlyCreatedSectionIds
+                ])
+              }
+            : u
+        );
       }
 
       const candidate = mergeWithDefaults({
         ...config,
         ...incoming,
         auth: config.auth,
-        users: config.users,
+        users: nextUsers,
         sentLog: config.sentLog
       });
 
       const hydrated = await ensureMessagesTranslatedAndScheduled(candidate);
       const saved = await saveConfig(hydrated);
+      const refreshedCurrent = saved.users.find((u) => u.id === currentUser.id) || currentUser;
       return sendJson(res, 200, {
         ok: true,
         storageMode,
-        config: sanitizeConfigForClient(saved, currentUser)
+        config: sanitizeConfigForClient(saved, refreshedCurrent)
       });
     }
 
@@ -666,7 +903,8 @@ export default async function handler(req, res) {
       let resolvedTr = translations;
       if (!hasCompleteTranslations({ translations: resolvedTr })) {
         try {
-          const tr = await translateTitleAndText({ title: messageTitle || title, text });
+          const apiKey = resolveTranslationApiKey(config, sectionId);
+          const tr = await translateTitleAndText({ title: messageTitle || title, text, apiKey });
           resolvedTr = tr.translations;
         } catch {
           resolvedTr = translations || null;
