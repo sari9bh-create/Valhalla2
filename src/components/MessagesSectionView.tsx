@@ -16,29 +16,34 @@ import {
   UserCheck,
   X
 } from "lucide-react";
+import { DAY_NAMES_BY_LANG, DAY_SHORT_BY_LANG, createTranslator } from "../i18n";
 import {
   AppConfig,
+  DashboardLang,
   GollionMessage,
   SectionConfig,
   TrilingualTranslations,
   WeeklyMessage
 } from "../types";
 import {
-  DAY_NAMES_AR,
-  DAY_SHORT_AR,
   colorNumberToHex,
   computeNextSendAtClient,
   extractDominantHexFromImage,
   formatCountdownAr,
   formatIsoDateAr,
-  formatTime12HourAr,
   formatTime12HourCompact,
+  formatTime12HourLoc,
   formatTrilingualDiscordBodyClient,
   getClientGollionCycleDay,
   getRiyadhNowParts,
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "../utils/clientHelpers";
+import {
+  canDeleteSectionClient,
+  canManageSectionClient,
+  isPrimaryAdminClient
+} from "../utils/permissions";
 import { ColorPickerField } from "./ColorPickerField";
 import { ImageField } from "./ImageField";
 import { SectionCardEditor } from "./SectionCardEditor";
@@ -52,7 +57,9 @@ export interface UpdateConfigOptions {
 interface MessagesSectionViewProps {
   section: SectionConfig;
   config: AppConfig;
-  isAdmin: boolean;
+  lang: DashboardLang;
+  supervisorsNames?: string[];
+  onRequestDeleteSection?: () => void;
   dirtyMessageIds: Set<string>;
   saving: boolean;
   onSaveMessage: (msgId: string) => Promise<void>;
@@ -65,6 +72,7 @@ interface MessagesSectionViewProps {
   onTranslate: (payload: {
     title: string;
     text: string;
+    sectionId?: string;
     sourceLang?: "ar" | "en" | "ru";
     silent?: boolean;
   }) => Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null>;
@@ -88,7 +96,9 @@ interface MessagesSectionViewProps {
 export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   section,
   config,
-  isAdmin,
+  lang,
+  supervisorsNames = [],
+  onRequestDeleteSection,
   dirtyMessageIds,
   saving,
   onSaveMessage,
@@ -99,6 +109,11 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   onTestSend,
   testingSendId
 }) => {
+  const t = createTranslator(lang);
+  const isPrimaryAdmin = isPrimaryAdminClient(config.currentUser);
+  const canEdit = canManageSectionClient(config.currentUser, section, section.id);
+  const deleteVerdict = canDeleteSectionClient(config.currentUser, section, config, lang);
+
   const isGollion = section.id === "gollion";
   const [now, setNow] = useState(() => new Date());
 
@@ -112,15 +127,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       ? config.gollionMessages.filter((m) => m.channel === "gollion")
       : config.weeklyMessages.filter((m) => m.channel === section.id);
 
-    // Order so soonest upcoming message is at top, and recently sent (next cycle) goes to bottom
     return [...raw]
       .map((m) => {
-        const nextDt = computeNextSendAtClient(
-          m,
-          config.gollionAnchorDate,
-          now,
-          isGollion
-        );
+        const nextDt = computeNextSendAtClient(m, config.gollionAnchorDate, now, isGollion);
         return { msg: m, nextDt };
       })
       .sort((a, b) => {
@@ -137,20 +146,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const [dayFilter, setDayFilter] = useState<number | "all">("all");
   const [showAddForm, setShowAddForm] = useState(false);
 
-  // Translation UI state
   const [translatingIds, setTranslatingIds] = useState<Record<string, boolean>>({});
   const [activeLangTab, setActiveLangTab] = useState<Record<string, "ar" | "en" | "ru">>({});
   const [autoMatchedMsgColor, setAutoMatchedMsgColor] = useState<Record<string, boolean>>({});
   const debounceTimers = useRef<Record<string, number>>({});
 
-  // New message draft state (defaulting to +2 minutes ahead in Saudi time so typing/saving won't roll to next week)
   const [newTaskName, setNewTaskName] = useState("");
   const [newText, setNewText] = useState("");
   const [newDays, setNewDays] = useState<number[]>(() => [
-    getRiyadhNowParts(new Date(Date.now() + 2 * 60000)).dayOfWeek
+    getRiyadhNowParts(new Date(Date.now() + 2 * 60000), lang).dayOfWeek
   ]);
   const [newTimes, setNewTimes] = useState<string[]>(() => [
-    getRiyadhNowParts(new Date(Date.now() + 2 * 60000)).hhmm
+    getRiyadhNowParts(new Date(Date.now() + 2 * 60000), lang).hhmm
   ]);
   const [newCycleDay, setNewCycleDay] = useState<1 | 2>(1);
   const [newColor, setNewColor] = useState<number>(section.color);
@@ -160,20 +167,23 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
   useEffect(() => {
     setNewColor(section.color);
+    setShowAddForm(false);
   }, [section.id, section.color]);
 
-  // Auto-translate new message draft with debounce
   useEffect(() => {
-    if (!showAddForm) return;
+    if (!showAddForm || !canEdit) return;
     setNewTranslations(null);
-    if (!newTaskName.trim() && !newText.trim()) {
-      return;
-    }
+    if (!newTaskName.trim() && !newText.trim()) return;
     let cancelled = false;
     const handle = window.setTimeout(async () => {
       setNewTranslating(true);
       try {
-        const res = await onTranslate({ title: newTaskName, text: newText, silent: true });
+        const res = await onTranslate({
+          title: newTaskName,
+          text: newText,
+          sectionId: section.id,
+          silent: true
+        });
         if (!cancelled && res?.translations) {
           setNewTranslations(res.translations);
         }
@@ -185,7 +195,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [newTaskName, newText, showAddForm]);
+  }, [newTaskName, newText, showAddForm, canEdit, section.id]);
 
   const filteredMessages = useMemo(() => {
     return sectionMessages.filter(({ msg: m }) => {
@@ -224,6 +234,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     patch: Partial<WeeklyMessage>,
     options: UpdateConfigOptions = { dirtyMessageId: id }
   ) => {
+    if (!canEdit) return;
     onUpdateConfig(
       (prev) => ({
         ...prev,
@@ -238,6 +249,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     patch: Partial<GollionMessage>,
     options: UpdateConfigOptions = { dirtyMessageId: id }
   ) => {
+    if (!canEdit) return;
     onUpdateConfig(
       (prev) => ({
         ...prev,
@@ -252,6 +264,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     field: "thumbnail" | "image",
     nextVal: string
   ) => {
+    if (!canEdit) return;
     const patch: Partial<WeeklyMessage & GollionMessage> = { [field]: nextVal };
     const effectiveImg =
       nextVal ||
@@ -266,47 +279,30 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         setAutoMatchedMsgColor((prev) => ({ ...prev, [msg.id]: true }));
       }
     }
-    if (isGollion) {
-      handleUpdateGollionMsg(msg.id, patch, { dirtyMessageId: msg.id });
-    } else {
-      handleUpdateWeeklyMsg(msg.id, patch, { dirtyMessageId: msg.id });
-    }
+    if (isGollion) handleUpdateGollionMsg(msg.id, patch, { dirtyMessageId: msg.id });
+    else handleUpdateWeeklyMsg(msg.id, patch, { dirtyMessageId: msg.id });
   };
 
-  const triggerAutoTranslateForMessage = (
-    msgId: string,
-    nextTitle: string,
-    nextBody: string
-  ) => {
-    if (debounceTimers.current[msgId]) {
-      window.clearTimeout(debounceTimers.current[msgId]);
-    }
+  const triggerAutoTranslateForMessage = (msgId: string, nextTitle: string, nextBody: string) => {
+    if (!canEdit) return;
+    if (debounceTimers.current[msgId]) window.clearTimeout(debounceTimers.current[msgId]);
     debounceTimers.current[msgId] = window.setTimeout(async () => {
       setTranslatingIds((prev) => ({ ...prev, [msgId]: true }));
       try {
-        const res = await onTranslate({ title: nextTitle, text: nextBody, silent: true });
+        const res = await onTranslate({
+          title: nextTitle,
+          text: nextBody,
+          sectionId: section.id,
+          silent: true
+        });
         if (res?.translations) {
-          if (isGollion) {
-            handleUpdateGollionMsg(
-              msgId,
-              {
-                sourceLang: res.sourceLang,
-                translations: res.translations,
-                needsTranslation: false
-              },
-              { dirtyMessageId: msgId }
-            );
-          } else {
-            handleUpdateWeeklyMsg(
-              msgId,
-              {
-                sourceLang: res.sourceLang,
-                translations: res.translations,
-                needsTranslation: false
-              },
-              { dirtyMessageId: msgId }
-            );
-          }
+          const patch = {
+            sourceLang: res.sourceLang,
+            translations: res.translations,
+            needsTranslation: false
+          };
+          if (isGollion) handleUpdateGollionMsg(msgId, patch, { dirtyMessageId: msgId });
+          else handleUpdateWeeklyMsg(msgId, patch, { dirtyMessageId: msgId });
         }
       } finally {
         setTranslatingIds((prev) => ({ ...prev, [msgId]: false }));
@@ -315,31 +311,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   };
 
   const handleManualTranslateNow = async (msgId: string, title: string, text: string) => {
+    if (!canEdit) return;
     setTranslatingIds((prev) => ({ ...prev, [msgId]: true }));
     try {
-      const res = await onTranslate({ title, text });
+      const res = await onTranslate({ title, text, sectionId: section.id });
       if (res?.translations) {
-        if (isGollion) {
-          handleUpdateGollionMsg(
-            msgId,
-            {
-              sourceLang: res.sourceLang,
-              translations: res.translations,
-              needsTranslation: false
-            },
-            { dirtyMessageId: msgId }
-          );
-        } else {
-          handleUpdateWeeklyMsg(
-            msgId,
-            {
-              sourceLang: res.sourceLang,
-              translations: res.translations,
-              needsTranslation: false
-            },
-            { dirtyMessageId: msgId }
-          );
-        }
+        const patch = {
+          sourceLang: res.sourceLang,
+          translations: res.translations,
+          needsTranslation: false
+        };
+        if (isGollion) handleUpdateGollionMsg(msgId, patch, { dirtyMessageId: msgId });
+        else handleUpdateWeeklyMsg(msgId, patch, { dirtyMessageId: msgId });
       }
     } finally {
       setTranslatingIds((prev) => ({ ...prev, [msgId]: false }));
@@ -347,6 +330,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   };
 
   const handleDeleteMessage = (id: string) => {
+    if (!canEdit) return;
     onUpdateConfig(
       (prev) =>
         isGollion
@@ -360,7 +344,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
   const handleCreateMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (creatingMsg || !newTaskName.trim() || !newText.trim()) return;
+    if (!canEdit || creatingMsg || !newTaskName.trim() || !newText.trim()) return;
 
     setCreatingMsg(true);
     try {
@@ -370,7 +354,12 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         setNewTranslating(true);
         try {
           const res = await Promise.race([
-            onTranslate({ title: newTaskName.trim(), text: newText.trim(), silent: true }),
+            onTranslate({
+              title: newTaskName.trim(),
+              text: newText.trim(),
+              sectionId: section.id,
+              silent: true
+            }),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
           ]);
           if (res?.translations) {
@@ -456,10 +445,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
       let savedOk = true;
       if (onCreateAndSave) {
-        savedOk = await onCreateAndSave(
-          updater,
-          `تمت إضافة مهمة «${newTaskName.trim()}» وحفظها في قاعدة البيانات.`
-        );
+        savedOk = await onCreateAndSave(updater, `${newTaskName.trim()}`);
       } else {
         onUpdateConfig(updater, { autoSaveImmediate: true });
       }
@@ -477,7 +463,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     }
   };
 
-  const allSectionOptions = Object.values(config.sections);
+  const allSectionOptions = Object.values(config.sections).filter((s) =>
+    canManageSectionClient(config.currentUser, s, s.id)
+  );
   const previewImgs = resolveEffectiveCardImagesClient(activePreviewMsg, section);
   const previewFormattedText = activePreviewMsg
     ? formatTrilingualDiscordBodyClient(
@@ -485,7 +473,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         activePreviewMsg.text,
         activePreviewMsg.translations
       )
-    : `رسالة تجريبية لقسم ${section.name}. أضف رسالة أو اختر مهمة من القائمة بالأسفل لمعاينتها مباشرة باللغات الثلاث.`;
+    : `${section.name}`;
 
   const newDraftNextDt = useMemo(() => {
     return computeNextSendAtClient(
@@ -497,27 +485,36 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   }, [newDays, newTimes, newCycleDay, config.gollionAnchorDate, now, isGollion]);
 
   const newDraftCountdown = useMemo(
-    () => formatCountdownAr(newDraftNextDt, now),
-    [newDraftNextDt, now]
+    () => formatCountdownAr(newDraftNextDt, now, lang),
+    [newDraftNextDt, now, lang]
   );
 
   const isNewDraftFar = Boolean(
     newDraftNextDt && newDraftNextDt.getTime() - now.getTime() > 23 * 3600 * 1000
   );
 
+  const dayNames = DAY_NAMES_BY_LANG[lang];
+  const dayShorts = DAY_SHORT_BY_LANG[lang];
+  const isRtl = lang === "ar";
+
   return (
     <div className="space-y-4">
-      {/* Pinned Top Section Discord Card Studio */}
       <SectionCardEditor
         section={section}
-        isAdmin={isAdmin}
+        lang={lang}
+        isPrimaryAdmin={isPrimaryAdmin}
+        canEdit={canEdit}
+        hasGlobalTranslationKey={config.hasGlobalTranslationKey}
+        supervisorsNames={supervisorsNames}
+        deleteVerdict={deleteVerdict}
+        onRequestDeleteSection={onRequestDeleteSection}
         previewTitle={section.title || section.name}
         previewText={previewFormattedText}
         previewColor={activePreviewMsg?.color ?? section.color}
-        previewFooter="إدارة تنبيهات Valhalla"
+        previewFooter={t("appName")}
         previewThumbnail={previewImgs.thumbnail}
         previewImage={previewImgs.image}
-        onUpdateSection={(patch) => onUpdateSection(section.id, patch)}
+        onUpdateSection={(patch) => canEdit && onUpdateSection(section.id, patch)}
         testingSend={testingSendId === "section-top"}
         onTestSend={() =>
           onTestSend({
@@ -525,33 +522,30 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             taskId: activePreviewMsg?.id,
             title: section.title || section.name,
             messageTitle: activePreviewMsg?.taskName || section.name,
-            text: activePreviewMsg?.text || `اختبار بطاقة Discord لقسم ${section.name}`,
+            text: activePreviewMsg?.text || `${section.name}`,
             translations: activePreviewMsg?.translations,
             color: activePreviewMsg?.color ?? section.color,
             thumbnail: activePreviewMsg?.thumbnail || section.thumbnail || "",
             image: activePreviewMsg?.image || section.image || "",
             defaultThumbnail: activePreviewMsg?.defaultThumbnail || section.defaultThumbnail || "",
             defaultImage: activePreviewMsg?.defaultImage || section.defaultImage || "",
-            footerText: "إدارة تنبيهات Valhalla"
+            footerText: t("appName")
           })
         }
       />
 
-      {/* Gollion 48h Cycle Anchor Box */}
       {isGollion && (
-        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
+        <div className="v-surface border v-border rounded-2xl p-3.5 sm:p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-[13.5px] sm:text-[14.5px] font-bold text-slate-100">
-                دورة فخ الغوليون كل 48 ساعة (توقيت السعودية Asia/Riyadh — نظام 12 ساعة)
+              <h3 className="text-[13.5px] sm:text-[14.5px] font-bold v-text-primary">
+                {t("gollionCycleTitle")}
               </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                حدد تاريخ بداية الدورة في السعودية، وسيعمل كل تنبيه في يومه المحدد من الدورة حسب الساعة المحددة بدقة.
-              </p>
+              <p className="text-[11px] v-text-muted mt-0.5">{t("gollionCycleDesc")}</p>
             </div>
             {gollionCycle.started && (
-              <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 text-[11px] font-mono text-amber-300 tabular-nums">
-                الدورة #{gollionCycle.cycleIndex + 1} · اليوم {gollionCycle.cycleDay} من الدورة
+              <div className="rounded-lg v-warn-box px-2.5 py-1 text-[11px] font-mono tabular-nums">
+                {t("cycleWord")} #{gollionCycle.cycleIndex + 1} · {t("dayWord")} {gollionCycle.cycleDay}
               </div>
             )}
           </div>
@@ -560,82 +554,82 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             <div>
               <label
                 htmlFor="gollion-anchor-date"
-                className="block text-[11.5px] font-medium text-slate-300 mb-1"
+                className="block text-[11.5px] font-medium v-text-secondary mb-1"
               >
-                تاريخ مرجع بداية الدورة (توقيت السعودية)
+                {t("gollionAnchorLabel")}
               </label>
               <input
                 id="gollion-anchor-date"
                 type="date"
                 dir="ltr"
+                disabled={!canEdit}
                 value={config.gollionAnchorDate}
                 onChange={(e) =>
+                  canEdit &&
                   onUpdateConfig(
                     (prev) => ({ ...prev, gollionAnchorDate: e.target.value }),
                     { autoSaveImmediate: true }
                   )
                 }
-                className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-[12px] font-mono text-slate-100 focus:outline-none focus:border-indigo-500"
+                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] font-mono disabled:opacity-60"
               />
             </div>
 
-            <div className="text-[11px] text-slate-400 leading-relaxed">
-              تتكرر الدورة تلقائياً كل يومين (48 ساعة)، وتُرسل كل رسالة في توقيتها السعودي المحدد بنظام 12 ساعة (صباحاً/مساءً).
-            </div>
+            <div className="text-[11px] v-text-muted leading-relaxed">{t("gollionAnchorNote")}</div>
           </div>
         </div>
       )}
 
-      {/* Messages Toolbar & Filters */}
-      <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div className="v-surface border v-border rounded-2xl p-3.5 sm:p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-              رسائل ومهام {section.name}
+            <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+              {t("messagesAndTasks")} — {section.name}
             </h3>
-            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-              ({filteredMessages.length} من {sectionMessages.length})
+            <span className="text-[11px] font-mono v-text-muted tabular-nums">
+              ({filteredMessages.length} {t("ofCount")} {sectionMessages.length})
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (!showAddForm) {
-                const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 2 * 60000));
-                setNewDays([nextMinRiyadh.dayOfWeek]);
-                setNewTimes([nextMinRiyadh.hhmm]);
-              }
-              setShowAddForm((v) => !v);
-            }}
-            className="min-h-[38px] px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-          >
-            {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-            <span>{showAddForm ? "إغلاق النموذج" : "إضافة مهمة / رسالة"}</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!showAddForm) {
+                  const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 2 * 60000), lang);
+                  setNewDays([nextMinRiyadh.dayOfWeek]);
+                  setNewTimes([nextMinRiyadh.hhmm]);
+                }
+                setShowAddForm((v) => !v);
+              }}
+              className="min-h-[38px] px-3 rounded-xl v-accent-btn text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              <span>{showAddForm ? t("closeFormBtn") : t("addMessageBtn")}</span>
+            </button>
+          )}
         </div>
 
-        {/* Add New Message Form with Instant Trilingual Translation */}
-        {showAddForm && (
+        {showAddForm && canEdit && (
           <form
             onSubmit={handleCreateMessage}
-            className="rounded-xl bg-[#0B0F17] border border-indigo-500/30 p-3.5 space-y-3"
+            className="rounded-xl v-surface-2 border v-border p-3.5 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12.5px] font-bold text-indigo-300">
-                إضافة رسالة جديدة إلى {section.name} (تُترجم تلقائياً لـ 3 لغات)
+              <span className="text-[12.5px] font-bold" style={{ color: "var(--accent-text)" }}>
+                {t("newMessageHeader")} {section.name} ({t("newMessageAutoTransHint")})
               </span>
               {newTranslating && (
-                <span className="text-[11px] text-amber-300 flex items-center gap-1">
+                <span className="text-[11px] v-warn-box px-2 py-0.5 rounded flex items-center gap-1">
                   <Languages className="w-3.5 h-3.5 animate-pulse" />
-                  <span>جارٍ الترجمة الفورية...</span>
+                  <span>{t("translatingNow")}</span>
                 </span>
               )}
             </div>
 
             <div>
-              <label htmlFor="new-msg-name" className="block text-[11.5px] text-slate-300 mb-1">
-                اسم / عنوان المهمة (بأي لغة: عربي / إنجليزي / روسي)
+              <label htmlFor="new-msg-name" className="block text-[11.5px] v-text-secondary mb-1">
+                {t("taskTitleLabel")}
               </label>
               <input
                 id="new-msg-name"
@@ -643,47 +637,45 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 required
                 value={newTaskName}
                 onChange={(e) => setNewTaskName(e.target.value)}
-                placeholder="مثال: قوة التحدي — ترقية البطل"
-                className="w-full min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                placeholder={t("taskTitlePlaceholder")}
+                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
               />
             </div>
 
-            {/* Schedule Summary (Top: Send Time + Remaining Countdown) & Selectors Below */}
-            <div className="rounded-xl bg-[#121826] border border-slate-800 p-3 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <div className="rounded-xl v-surface border v-border p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
                 <div className="flex items-center gap-2 text-[11.5px]">
-                  <span className="text-slate-400">وقت الرسالة:</span>
-                  <span className="font-mono font-bold text-indigo-300">
-                    {newTimes.map(formatTime12HourAr).join("، ")}
+                  <span className="v-text-muted">{t("msgTimeLabel")}</span>
+                  <span className="font-mono font-bold" style={{ color: "var(--accent-text)" }}>
+                    {newTimes.map((x) => formatTime12HourLoc(x, lang)).join(" · ")}
                   </span>
                 </div>
-                <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1 text-[11px] font-mono text-emerald-300 tabular-nums">
+                <div className="inline-flex items-center gap-1.5 rounded-lg v-ok-box px-2.5 py-1 text-[11px] font-mono tabular-nums">
                   <Clock className="w-3.5 h-3.5" />
-                  <span>الوقت المتبقي: {newDraftCountdown}</span>
+                  <span>
+                    {t("remainingLabel")} {newDraftCountdown}
+                  </span>
                 </div>
               </div>
 
               {isNewDraftFar && (
-                <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span>
-                    تنبيه: هذا الموعد بعد أكثر من يوم — إذا فات الوقت اليوم فسيُجدول للأسبوع/الدورة القادمة.
-                  </span>
+                <div className="rounded-lg v-warn-box px-2.5 py-1.5 text-[11px] flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t("farWarning")}</span>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <span className="block text-[11px] text-slate-300 mb-1.5">
-                    اختيار وقت الإرسال (توقيت السعودية)
+                  <span className="block text-[11px] v-text-secondary mb-1.5">
+                    {t("pickTimeLabel")}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <Time12Picker
                       value={newTimes[0] || "20:00"}
+                      lang={lang}
                       onChange={(val) =>
-                        setNewTimes((prev) =>
-                          prev.length <= 1 ? [val] : [val, ...prev.slice(1)]
-                        )
+                        setNewTimes((prev) => (prev.length <= 1 ? [val] : [val, ...prev.slice(1)]))
                       }
                     />
                     {!isGollion && (
@@ -694,24 +686,24 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             setNewTimes([...newTimes, "21:00"]);
                           }
                         }}
-                        className="min-h-[32px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10.5px] text-slate-300 cursor-pointer"
+                        className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] cursor-pointer"
                       >
-                        + وقت إضافي
+                        {t("extraTimeBtn")}
                       </button>
                     )}
                   </div>
                   {newTimes.length > 1 && (
                     <div className="flex flex-wrap gap-1.5 mt-2">
-                      {newTimes.map((t, i) => (
+                      {newTimes.map((tm, i) => (
                         <span
-                          key={`${t}-${i}`}
-                          className="inline-flex items-center gap-1 rounded-md bg-slate-800 border border-slate-700 px-2 py-0.5 text-[10.5px] font-mono text-slate-200"
+                          key={`${tm}-${i}`}
+                          className="inline-flex items-center gap-1 rounded-md v-surface-2 border v-border px-2 py-0.5 text-[10.5px] font-mono"
                         >
-                          {formatTime12HourCompact(t)}
+                          {formatTime12HourCompact(tm, lang)}
                           <button
                             type="button"
                             onClick={() => setNewTimes(newTimes.filter((_, idx) => idx !== i))}
-                            className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                            className="v-text-muted hover:text-rose-400 cursor-pointer"
                           >
                             ×
                           </button>
@@ -725,23 +717,25 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                   <div>
                     <label
                       htmlFor="new-gollion-day"
-                      className="block text-[11px] text-slate-300 mb-1.5"
+                      className="block text-[11px] v-text-secondary mb-1.5"
                     >
-                      يوم الدورة (كل 48 ساعة)
+                      {t("cycleDay48Label")}
                     </label>
                     <select
                       id="new-gollion-day"
                       value={newCycleDay}
                       onChange={(e) => setNewCycleDay(Number(e.target.value) === 2 ? 2 : 1)}
-                      className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
+                      className="w-full min-h-[38px] v-input rounded-lg px-2.5 text-[12px]"
                     >
-                      <option value={1}>اليوم الأول من الدورة</option>
-                      <option value={2}>اليوم الثاني من الدورة</option>
+                      <option value={1}>{t("cycleDay1")}</option>
+                      <option value={2}>{t("cycleDay2")}</option>
                     </select>
                   </div>
                 ) : (
                   <div>
-                    <span className="block text-[11px] text-slate-300 mb-1.5">أيام الإرسال</span>
+                    <span className="block text-[11px] v-text-secondary mb-1.5">
+                      {t("sendDaysLabel")}
+                    </span>
                     <div className="flex flex-wrap gap-1">
                       {[0, 1, 2, 3, 4, 5, 6].map((d) => {
                         const active = newDays.includes(d);
@@ -759,12 +753,10 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                               )
                             }
                             className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer transition-colors ${
-                              active
-                                ? "bg-indigo-600 border-indigo-500 text-white"
-                                : "bg-[#0B0F17] border-slate-700 text-slate-400 hover:text-slate-200"
+                              active ? "v-accent-btn border-transparent" : "v-ghost-btn"
                             }`}
                           >
-                            {DAY_SHORT_AR[d]}
+                            {dayShorts[d]}
                           </button>
                         );
                       })}
@@ -774,17 +766,17 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               </div>
             </div>
 
-            {/* New Message Color Accent + Color Wheel */}
             <ColorPickerField
-              label="لون البطاقة"
+              label={t("cardColorLabel")}
               valueHex={colorNumberToHex(newColor)}
               onChangeHex={(hex) => setNewColor(hexToColorNumber(hex))}
               compact
+              lang={lang}
             />
 
             <div>
-              <label htmlFor="new-msg-text" className="block text-[11.5px] text-slate-300 mb-1">
-                نص الرسالة (سيُترجم تلقائياً ويُرسل بالعربية ← الإنجليزية ← الروسية)
+              <label htmlFor="new-msg-text" className="block text-[11.5px] v-text-secondary mb-1">
+                {t("msgBodyLabel")}
               </label>
               <textarea
                 id="new-msg-text"
@@ -792,32 +784,34 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 required
                 value={newText}
                 onChange={(e) => setNewText(e.target.value)}
-                placeholder="اكتب محتوى رسالة Discord بأي لغة هنا..."
-                className="w-full bg-[#121826] border border-slate-700 rounded-lg p-2.5 text-[12px] text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500"
+                placeholder={t("msgBodyPlaceholder")}
+                className="w-full v-input rounded-lg p-2.5 text-[12px] leading-relaxed"
               />
             </div>
 
             {newTranslations && (
-              <div className="rounded-xl bg-[#121826] border border-slate-800 p-3 space-y-2 text-[11px]">
-                <div className="font-semibold text-emerald-300 flex items-center gap-1.5">
+              <div className="rounded-xl v-surface border v-border p-3 space-y-2 text-[11px]">
+                <div className="font-semibold flex items-center gap-1.5" style={{ color: "var(--ok-text)" }}>
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>الترجمة الثلاثية التلقائية جاهزة:</span>
+                  <span>{t("trilingualReady")}</span>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                  <div className="rounded-lg bg-[#0B0F17] p-2 border border-slate-800">
-                    <div className="text-[10px] text-indigo-300 font-semibold mb-1">العربية (أولاً)</div>
-                    <div className="font-bold text-slate-100">{newTranslations.ar.title}</div>
-                    <div className="text-slate-300 whitespace-pre-wrap mt-1">{newTranslations.ar.text}</div>
+                  <div className="rounded-lg v-surface-2 p-2 border v-border" dir="rtl">
+                    <div className="text-[10px] font-semibold mb-1" style={{ color: "var(--accent-text)" }}>
+                      العربية (1)
+                    </div>
+                    <div className="font-bold v-text-primary">{newTranslations.ar.title}</div>
+                    <div className="v-text-secondary whitespace-pre-wrap mt-1">{newTranslations.ar.text}</div>
                   </div>
-                  <div className="rounded-lg bg-[#0B0F17] p-2 border border-slate-800" dir="ltr">
-                    <div className="text-[10px] text-sky-300 font-semibold mb-1">English (Second)</div>
-                    <div className="font-bold text-slate-100">{newTranslations.en.title}</div>
-                    <div className="text-slate-300 whitespace-pre-wrap mt-1">{newTranslations.en.text}</div>
+                  <div className="rounded-lg v-surface-2 p-2 border v-border" dir="ltr">
+                    <div className="text-[10px] text-sky-400 font-semibold mb-1">English (2)</div>
+                    <div className="font-bold v-text-primary">{newTranslations.en.title}</div>
+                    <div className="v-text-secondary whitespace-pre-wrap mt-1">{newTranslations.en.text}</div>
                   </div>
-                  <div className="rounded-lg bg-[#0B0F17] p-2 border border-slate-800" dir="ltr">
-                    <div className="text-[10px] text-amber-300 font-semibold mb-1">Русский (Третьим)</div>
-                    <div className="font-bold text-slate-100">{newTranslations.ru.title}</div>
-                    <div className="text-slate-300 whitespace-pre-wrap mt-1">{newTranslations.ru.text}</div>
+                  <div className="rounded-lg v-surface-2 p-2 border v-border" dir="ltr">
+                    <div className="text-[10px] text-amber-400 font-semibold mb-1">Русский (3)</div>
+                    <div className="font-bold v-text-primary">{newTranslations.ru.title}</div>
+                    <div className="v-text-secondary whitespace-pre-wrap mt-1">{newTranslations.ru.text}</div>
                   </div>
                 </div>
               </div>
@@ -828,16 +822,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 type="button"
                 disabled={creatingMsg}
                 onClick={() => setShowAddForm(false)}
-                className="min-h-[38px] px-3 rounded-lg bg-slate-800 disabled:opacity-50 text-slate-300 text-[11.5px] cursor-pointer"
+                className="min-h-[38px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
               >
-                إلغاء
+                {t("cancel")}
               </button>
               <button
                 type="submit"
                 disabled={creatingMsg || !newTaskName.trim() || !newText.trim()}
-                className="min-h-[38px] px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11.5px] font-semibold cursor-pointer"
+                className="min-h-[38px] px-4 rounded-lg v-accent-btn disabled:opacity-60 text-[11.5px] font-semibold cursor-pointer"
               >
-                {creatingMsg ? "جارٍ إضافة المهمة وحفظها..." : "إضافة المهمة وحفظ الترجمات"}
+                {creatingMsg ? t("creatingMsgSubmit") : t("createMsgSubmit")}
               </button>
             </div>
           </form>
@@ -846,24 +840,30 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         {/* Search & Filter Bar */}
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search
+              className={`w-3.5 h-3.5 v-text-muted absolute ${
+                isRtl ? "right-3" : "left-3"
+              } top-1/2 -translate-y-1/2 pointer-events-none`}
+            />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث باسم المهمة أو النص بأي لغة..."
-              aria-label="بحث في رسائل القسم"
-              className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700/80 rounded-xl pr-8 pl-3 py-1.5 text-[11.5px] sm:text-[12.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              placeholder={t("searchMessagesPlaceholder")}
+              aria-label={t("searchMessagesPlaceholder")}
+              className={`w-full min-h-[38px] v-input rounded-xl ${
+                isRtl ? "pr-8 pl-3" : "pl-8 pr-3"
+              } py-1.5 text-[11.5px] sm:text-[12.5px]`}
             />
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <div className="flex items-center bg-[#0B0F17] border border-slate-800 rounded-xl p-1 shrink-0">
+            <div className="flex items-center v-surface-2 border v-border rounded-xl p-1 shrink-0">
               {(
                 [
-                  { id: "all", label: "الكل" },
-                  { id: "enabled", label: "المفعّلة" },
-                  { id: "disabled", label: "المتوقفة" }
+                  { id: "all", label: t("filterAll") },
+                  { id: "enabled", label: t("filterEnabled") },
+                  { id: "disabled", label: t("filterDisabled") }
                 ] as const
               ).map((item) => (
                 <button
@@ -871,9 +871,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                   type="button"
                   onClick={() => setStatusFilter(item.id)}
                   className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                    statusFilter === item.id
-                      ? "bg-slate-800 text-white"
-                      : "text-slate-400 hover:text-slate-200"
+                    statusFilter === item.id ? "v-accent-btn" : "v-text-muted hover:opacity-80"
                   }`}
                 >
                   {item.label}
@@ -882,22 +880,26 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             </div>
 
             {!isGollion && (
-              <div className="flex items-center gap-1 bg-[#0B0F17] border border-slate-800 rounded-xl px-2 min-h-[38px] shrink-0">
-                <Filter className="w-3.5 h-3.5 text-slate-500" />
+              <div className="flex items-center gap-1 v-surface-2 border v-border rounded-xl px-2 min-h-[38px] shrink-0">
+                <Filter className="w-3.5 h-3.5 v-text-muted" />
                 <select
-                  aria-label="تصفية حسب اليوم"
+                  aria-label={t("allDays")}
                   value={String(dayFilter)}
                   onChange={(e) =>
                     setDayFilter(e.target.value === "all" ? "all" : Number(e.target.value))
                   }
-                  className="bg-transparent text-[11.5px] text-slate-200 focus:outline-none cursor-pointer"
+                  className="bg-transparent text-[11.5px] v-text-primary focus:outline-none cursor-pointer"
                 >
-                  <option value="all" className="bg-[#121826]">
-                    كل الأيام
+                  <option value="all" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
+                    {t("allDays")}
                   </option>
                   {[0, 1, 2, 3, 4, 5, 6].map((d) => (
-                    <option key={d} value={d} className="bg-[#121826]">
-                      {DAY_NAMES_AR[d]}
+                    <option
+                      key={d}
+                      value={d}
+                      style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}
+                    >
+                      {dayNames[d]}
                     </option>
                   ))}
                 </select>
@@ -906,12 +908,10 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
           </div>
         </div>
 
-        {/* Messages List (Ordered by nearest nextSendAt; sent messages move to bottom) */}
+        {/* Messages List */}
         {filteredMessages.length === 0 ? (
-          <div className="rounded-xl bg-[#0B0F17] border border-slate-800/80 p-6 text-center space-y-2">
-            <p className="text-[12.5px] text-slate-400">
-              لا توجد رسائل مطابقة للبحث أو التصفية في هذا القسم.
-            </p>
+          <div className="rounded-xl v-surface-2 border v-border p-6 text-center space-y-2">
+            <p className="text-[12.5px] v-text-muted">{t("noMatchingMessages")}</p>
             <button
               type="button"
               onClick={() => {
@@ -919,9 +919,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 setStatusFilter("all");
                 setDayFilter("all");
               }}
-              className="min-h-[36px] px-3 rounded-lg bg-slate-800 text-slate-200 text-[11.5px] cursor-pointer"
+              className="min-h-[36px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
             >
-              إعادة ضبط التصفية
+              {t("resetFilters")}
             </button>
           </div>
         ) : (
@@ -933,27 +933,27 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               const gm = isGollion ? (msg as GollionMessage) : null;
               const wm = !isGollion ? (msg as WeeklyMessage) : null;
               const msgHex = colorNumberToHex(msg.color ?? section.color);
-              const countdownText = msg.enabled ? formatCountdownAr(nextDt, now) : "متوقفة";
+              const countdownText = msg.enabled ? formatCountdownAr(nextDt, now, lang) : t("msgDisabled");
               const langTab = activeLangTab[msg.id] || "ar";
               const isTranslating = Boolean(translatingIds[msg.id]);
               const isIndividualTask =
                 msg.taskType === "individual" || msg.taskName.includes("الزعيم مجموعة");
               const msgImgs = resolveEffectiveCardImagesClient(msg, section);
-              const formattedTimesList = (msg.times || []).map(formatTime12HourAr).join("، ");
+              const formattedTimesList = (msg.times || [])
+                .map((tm) => formatTime12HourLoc(tm, lang))
+                .join(" · ");
 
               return (
                 <article
                   key={msg.id}
-                  style={{ borderRightColor: msgHex }}
-                  className={`rounded-xl border border-r-4 transition-colors ${
+                  className={`rounded-xl border transition-colors ${
                     isDirty
-                      ? "bg-[#171E2E] border-amber-500/50"
+                      ? "v-warn-box"
                       : isSelected
-                      ? "bg-[#161E31] border-indigo-500/45"
-                      : "bg-[#0E1420] border-slate-800/90 hover:border-slate-700"
+                      ? "v-surface-2 border-[var(--accent)]"
+                      : "v-surface-2 v-border"
                   }`}
                 >
-                  {/* Card Header Row */}
                   <div className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <div
                       className="min-w-0 flex-1 space-y-1 cursor-pointer"
@@ -961,56 +961,54 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0">
                         <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          className="w-2.5 h-2.5 rounded-sm shrink-0"
                           style={{ backgroundColor: msgHex }}
                           aria-hidden="true"
                         />
                         <span
                           className={`text-[12.5px] sm:text-[13.5px] font-semibold truncate ${
-                            msg.enabled ? "text-slate-100" : "text-slate-500 line-through"
+                            msg.enabled ? "v-text-primary" : "v-text-muted line-through"
                           }`}
                         >
                           {msg.taskName}
                         </span>
 
                         {isIndividualTask && (
-                          <span
-                            title="تصنيف داخلي في النظام (لا يُرسل في نص Discord)"
-                            className="inline-flex items-center gap-1 rounded-md bg-indigo-500/15 border border-indigo-500/30 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200 shrink-0"
-                          >
+                          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium v-text-muted shrink-0">
                             <UserCheck className="w-3 h-3" />
-                            <span>مهمة فردية (تصنيف داخلي)</span>
+                            <span>{t("individualTag")}</span>
                           </span>
                         )}
 
-                        {/* Live Countdown Badge */}
                         <span
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-mono tabular-nums border shrink-0 ${
-                            msg.enabled
-                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                              : "bg-slate-800 border-slate-700 text-slate-400"
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-mono tabular-nums shrink-0 ${
+                            msg.enabled ? "v-ok-box" : "v-ghost-btn"
                           }`}
                         >
                           <Clock className="w-3 h-3" />
-                          <span>متبقي: {countdownText}</span>
+                          <span>
+                            {t("remainingPrefix")} {countdownText}
+                          </span>
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] sm:text-[11px] text-slate-400">
-                        <span className="font-mono text-indigo-300">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] sm:text-[11px] v-text-muted">
+                        <span className="font-mono" style={{ color: "var(--accent-text)" }}>
                           {gm
-                            ? `اليوم ${gm.cycleDay} من الدورة · ${gm.times.map(formatTime12HourCompact).join("، ")}`
+                            ? `${t("dayWord")} ${gm.cycleDay} · ${gm.times
+                                .map((tm) => formatTime12HourCompact(tm, lang))
+                                .join(" · ")}`
                             : wm
-                            ? `${wm.days.map((d) => DAY_SHORT_AR[d]).join("، ")} · ${wm.times
-                                .map(formatTime12HourCompact)
-                                .join("، ")}`
+                            ? `${wm.days.map((d) => dayShorts[d]).join(" · ")} · ${wm.times
+                                .map((tm) => formatTime12HourCompact(tm, lang))
+                                .join(" · ")}`
                             : ""}
                         </span>
                         {msg.lastSentAt && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-500">
-                              آخر إرسال: {formatIsoDateAr(msg.lastSentAt)}
+                            <span>
+                              {t("lastSentPrefix")} {formatIsoDateAr(msg.lastSentAt, lang)}
                             </span>
                           </>
                         )}
@@ -1018,7 +1016,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
-                      {isDirty && (
+                      {isDirty && canEdit && (
                         <button
                           type="button"
                           disabled={saving}
@@ -1026,76 +1024,78 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                           className="min-h-[34px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition-colors"
                         >
                           <Save className="w-3.5 h-3.5" />
-                          <span>{saving ? "جارٍ الحفظ..." : "حفظ التعديل"}</span>
+                          <span>{saving ? t("saving") : t("saveEdit")}</span>
                         </button>
+                      )}
+
+                      {canEdit && (
+                        <>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={msg.enabled}
+                            aria-label={msg.taskName}
+                            onClick={() =>
+                              isGollion
+                                ? handleUpdateGollionMsg(
+                                    msg.id,
+                                    { enabled: !msg.enabled },
+                                    { autoSaveImmediate: true }
+                                  )
+                                : handleUpdateWeeklyMsg(
+                                    msg.id,
+                                    { enabled: !msg.enabled },
+                                    { autoSaveImmediate: true }
+                                  )
+                            }
+                            className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                              msg.enabled ? "v-ok-box" : "v-ghost-btn"
+                            }`}
+                          >
+                            {msg.enabled ? t("msgEnabled") : t("msgDisabled")}
+                          </button>
+
+                          <button
+                            type="button"
+                            aria-label={`${t("testShort")} ${msg.taskName}`}
+                            disabled={testingSendId === msg.id}
+                            onClick={() =>
+                              onTestSend({
+                                sectionId: section.id,
+                                taskId: msg.id,
+                                title: section.title || section.name,
+                                messageTitle: msg.taskName,
+                                text: msg.text,
+                                translations: msg.translations,
+                                color: msg.color ?? section.color,
+                                thumbnail: msg.thumbnail || section.thumbnail || "",
+                                image: msg.image || section.image || "",
+                                defaultThumbnail: msg.defaultThumbnail || section.defaultThumbnail || "",
+                                defaultImage: msg.defaultImage || section.defaultImage || "",
+                                footerText: t("appName")
+                              })
+                            }
+                            className="min-h-[34px] px-2.5 rounded-lg v-ghost-btn text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span className="hidden sm:inline">
+                              {testingSendId === msg.id ? "..." : t("testShort")}
+                            </span>
+                          </button>
+                        </>
                       )}
 
                       <button
                         type="button"
-                        role="switch"
-                        aria-checked={msg.enabled}
-                        aria-label={`تبديل حالة ${msg.taskName}`}
-                        onClick={() =>
-                          isGollion
-                            ? handleUpdateGollionMsg(
-                                msg.id,
-                                { enabled: !msg.enabled },
-                                { autoSaveImmediate: true }
-                              )
-                            : handleUpdateWeeklyMsg(
-                                msg.id,
-                                { enabled: !msg.enabled },
-                                { autoSaveImmediate: true }
-                              )
-                        }
-                        className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
-                          msg.enabled
-                            ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                            : "bg-slate-800 border-slate-700 text-slate-400"
-                        }`}
-                      >
-                        {msg.enabled ? "مفعّلة" : "متوقفة"}
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label={`اختبار إرسال ${msg.taskName}`}
-                        disabled={testingSendId === msg.id}
-                        onClick={() =>
-                          onTestSend({
-                            sectionId: section.id,
-                            taskId: msg.id,
-                            title: section.title || section.name,
-                            messageTitle: msg.taskName,
-                            text: msg.text,
-                            translations: msg.translations,
-                            color: msg.color ?? section.color,
-                            thumbnail: msg.thumbnail || section.thumbnail || "",
-                            image: msg.image || section.image || "",
-                            defaultThumbnail: msg.defaultThumbnail || section.defaultThumbnail || "",
-                            defaultImage: msg.defaultImage || section.defaultImage || "",
-                            footerText: "إدارة تنبيهات Valhalla"
-                          })
-                        }
-                        className="min-h-[34px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
-                      >
-                        <Send className="w-3 h-3" />
-                        <span className="hidden sm:inline">
-                          {testingSendId === msg.id ? "..." : "اختبار"}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
                         aria-expanded={isExpanded}
-                        aria-label={`تعديل ${msg.taskName}`}
+                        aria-label={`${t("edit")} ${msg.taskName}`}
                         onClick={() => {
                           setSelectedId(msg.id);
                           setExpandedId(isExpanded ? null : msg.id);
                         }}
-                        className="min-h-[34px] px-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                        className="min-h-[34px] px-2.5 rounded-lg v-accent-soft text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors"
                       >
-                        <span>{isExpanded ? "إغلاق" : "تعديل"}</span>
+                        <span>{isExpanded ? t("close") : t("edit")}</span>
                         {isExpanded ? (
                           <ChevronUp className="w-3.5 h-3.5" />
                         ) : (
@@ -1105,50 +1105,48 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Expanded Message Editor */}
                   {isExpanded && (
-                    <div className="px-3 pb-3.5 pt-2.5 border-t border-slate-800/80 space-y-3">
+                    <div className="px-3 pb-3.5 pt-2.5 border-t v-border space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label
                             htmlFor={`edit-name-${msg.id}`}
-                            className="block text-[11px] text-slate-300 mb-1"
+                            className="block text-[11px] v-text-secondary mb-1"
                           >
-                            عنوان المهمة (يُترجم تلقائياً للغات الثلاث)
+                            {t("taskTitleLabel")}
                           </label>
                           <input
                             id={`edit-name-${msg.id}`}
                             type="text"
+                            disabled={!canEdit}
                             value={msg.taskName}
                             onChange={(e) => {
                               const nextName = e.target.value;
                               const patch = { taskName: nextName, needsTranslation: true };
-                              if (isGollion) {
-                                handleUpdateGollionMsg(msg.id, patch);
-                              } else {
-                                handleUpdateWeeklyMsg(msg.id, patch);
-                              }
+                              if (isGollion) handleUpdateGollionMsg(msg.id, patch);
+                              else handleUpdateWeeklyMsg(msg.id, patch);
                               triggerAutoTranslateForMessage(msg.id, nextName, msg.text);
                             }}
-                            className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                            className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] disabled:opacity-60"
                           />
                         </div>
 
-                        {!isGollion && (
+                        {!isGollion && allSectionOptions.length > 0 && (
                           <div>
                             <label
                               htmlFor={`edit-sec-${msg.id}`}
-                              className="block text-[11px] text-slate-300 mb-1"
+                              className="block text-[11px] v-text-secondary mb-1"
                             >
-                              القسم المخصص
+                              {t("targetSectionLabel")}
                             </label>
                             <select
                               id={`edit-sec-${msg.id}`}
+                              disabled={!canEdit}
                               value={msg.channel}
                               onChange={(e) =>
                                 handleUpdateWeeklyMsg(msg.id, { channel: e.target.value })
                               }
-                              className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                              className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] disabled:opacity-60"
                             >
                               {allSectionOptions
                                 .filter((s) => s.id !== "gollion" && s.id !== "heart")
@@ -1162,87 +1160,87 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         )}
                       </div>
 
-                      {/* Top: Message Send Time + Remaining Countdown, Bottom: Direct Time & Day Selectors */}
-                      <div className="rounded-xl bg-[#0B0F17] border border-slate-800 p-3 space-y-3">
-                        {/* Upper Summary Row: Send Time & Remaining Time Side by Side */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                      <div className="rounded-xl v-surface border v-border p-3 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
                           <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-                            <span className="text-slate-400">وقت الرسالة:</span>
-                            <span className="font-mono font-bold text-indigo-300">
+                            <span className="v-text-muted">{t("msgTimeLabel")}</span>
+                            <span className="font-mono font-bold" style={{ color: "var(--accent-text)" }}>
                               {formattedTimesList}
                             </span>
                             {gm ? (
-                              <span className="text-[11px] text-amber-300">
-                                ({gm.cycleDay === 2 ? "اليوم الثاني من الدورة" : "اليوم الأول من الدورة"})
+                              <span className="text-[11px]" style={{ color: "var(--warn-text)" }}>
+                                ({gm.cycleDay === 2 ? t("cycleDay2") : t("cycleDay1")})
                               </span>
                             ) : wm ? (
-                              <span className="text-[11px] text-slate-400">
-                                ({wm.days.map((d) => DAY_SHORT_AR[d]).join("، ")})
+                              <span className="text-[11px] v-text-muted">
+                                ({wm.days.map((d) => dayShorts[d]).join(" · ")})
                               </span>
                             ) : null}
                           </div>
 
                           <div
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-mono tabular-nums border ${
-                              msg.enabled
-                                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                                : "bg-slate-800 border-slate-700 text-slate-400"
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-mono tabular-nums ${
+                              msg.enabled ? "v-ok-box" : "v-ghost-btn"
                             }`}
                           >
                             <Clock className="w-3.5 h-3.5" />
-                            <span>الوقت المتبقي لإرسالها: {countdownText}</span>
+                            <span>
+                              {t("remainingSendTime")} {countdownText}
+                            </span>
                           </div>
                         </div>
 
-                        {/* Lower Controls Row: Change Send Time & Day */}
                         {gm ? (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <span className="block text-[11px] text-slate-300 mb-1.5">
-                                تغيير وقت الإرسال (توقيت السعودية)
+                              <span className="block text-[11px] v-text-secondary mb-1.5">
+                                {t("changeSendTime")}
                               </span>
                               <Time12Picker
                                 value={gm.times[0] || "21:00"}
-                                onChange={(val) =>
-                                  handleUpdateGollionMsg(msg.id, { times: [val] })
-                                }
+                                disabled={!canEdit}
+                                lang={lang}
+                                onChange={(val) => handleUpdateGollionMsg(msg.id, { times: [val] })}
                               />
                             </div>
 
                             <div>
                               <label
                                 htmlFor={`edit-gollion-day-${msg.id}`}
-                                className="block text-[11px] text-slate-300 mb-1.5"
+                                className="block text-[11px] v-text-secondary mb-1.5"
                               >
-                                تغيير يوم الدورة (كل 48 ساعة)
+                                {t("changeCycleDay")}
                               </label>
                               <select
                                 id={`edit-gollion-day-${msg.id}`}
+                                disabled={!canEdit}
                                 value={gm.cycleDay || 1}
                                 onChange={(e) =>
                                   handleUpdateGollionMsg(msg.id, {
                                     cycleDay: Number(e.target.value) === 2 ? 2 : 1
                                   })
                                 }
-                                className="w-full min-h-[38px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 text-[12px] text-slate-100"
+                                className="w-full min-h-[38px] v-input rounded-lg px-2.5 text-[12px] disabled:opacity-60"
                               >
-                                <option value={1}>اليوم الأول من الدورة</option>
-                                <option value={2}>اليوم الثاني من الدورة</option>
+                                <option value={1}>{t("cycleDay1")}</option>
+                                <option value={2}>{t("cycleDay2")}</option>
                               </select>
                             </div>
                           </div>
                         ) : wm ? (
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <span className="block text-[11px] text-slate-300 mb-1.5">
-                                تغيير وقت الإرسال (نظام 12 ساعة)
+                              <span className="block text-[11px] v-text-secondary mb-1.5">
+                                {t("changeSendTime")}
                               </span>
                               <div className="space-y-2">
-                                {wm.times.map((t, idx) => (
+                                {wm.times.map((tm, idx) => (
                                   <div key={`${msg.id}-t-${idx}`} className="flex flex-wrap items-center gap-1.5">
                                     <Time12Picker
                                       compact
-                                      value={t}
+                                      disabled={!canEdit}
+                                      lang={lang}
+                                      value={tm}
                                       onChange={(val) => {
                                         const nextTimes = wm.times.map((oldT, i) =>
                                           i === idx ? val : oldT
@@ -1252,43 +1250,44 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                         });
                                       }}
                                     />
-                                    {wm.times.length > 1 && (
+                                    {wm.times.length > 1 && canEdit && (
                                       <button
                                         type="button"
-                                        aria-label={`إزالة الوقت ${t}`}
                                         onClick={() =>
                                           handleUpdateWeeklyMsg(msg.id, {
                                             times: wm.times.filter((_, i) => i !== idx)
                                           })
                                         }
-                                        className="min-h-[32px] px-2 rounded-lg bg-rose-500/10 text-rose-300 text-[11px] cursor-pointer"
+                                        className="min-h-[32px] px-2 rounded-lg v-err-box text-[11px] cursor-pointer"
                                       >
-                                        حذف
+                                        {t("delete")}
                                       </button>
                                     )}
                                   </div>
                                 ))}
 
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const candidate = wm.times.includes("12:00") ? "18:00" : "12:00";
-                                    if (!wm.times.includes(candidate)) {
-                                      handleUpdateWeeklyMsg(msg.id, {
-                                        times: [...wm.times, candidate].sort()
-                                      });
-                                    }
-                                  }}
-                                  className="min-h-[28px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10.5px] text-slate-300 cursor-pointer"
-                                >
-                                  + إضافة وقت آخر في اليوم
-                                </button>
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const candidate = wm.times.includes("12:00") ? "18:00" : "12:00";
+                                      if (!wm.times.includes(candidate)) {
+                                        handleUpdateWeeklyMsg(msg.id, {
+                                          times: [...wm.times, candidate].sort()
+                                        });
+                                      }
+                                    }}
+                                    className="min-h-[28px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] cursor-pointer"
+                                  >
+                                    {t("extraTimeBtn")}
+                                  </button>
+                                )}
                               </div>
                             </div>
 
                             <div>
-                              <span className="block text-[11px] text-slate-300 mb-1.5">
-                                تغيير أيام الإرسال
+                              <span className="block text-[11px] v-text-secondary mb-1.5">
+                                {t("changeSendDays")}
                               </span>
                               <div className="flex flex-wrap gap-1">
                                 {[0, 1, 2, 3, 4, 5, 6].map((d) => {
@@ -1297,6 +1296,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                     <button
                                       key={d}
                                       type="button"
+                                      disabled={!canEdit}
                                       onClick={() => {
                                         const nextDays = active
                                           ? wm.days.filter((x) => x !== d)
@@ -1305,13 +1305,11 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                           handleUpdateWeeklyMsg(msg.id, { days: nextDays });
                                         }
                                       }}
-                                      className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer ${
-                                        active
-                                          ? "bg-indigo-600 border-indigo-500 text-white"
-                                          : "bg-[#121826] border-slate-700 text-slate-400"
+                                      className={`min-h-[32px] px-2 rounded-lg text-[10.5px] font-medium border cursor-pointer disabled:opacity-60 ${
+                                        active ? "v-accent-btn border-transparent" : "v-ghost-btn"
                                       }`}
                                     >
-                                      {DAY_SHORT_AR[d]}
+                                      {dayShorts[d]}
                                     </button>
                                   );
                                 })}
@@ -1321,13 +1319,14 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         ) : null}
                       </div>
 
-                      {/* Card Accent Color Selection per Message (Expanded Swatches + Color Wheel) */}
                       <ColorPickerField
                         id={`msg-color-${msg.id}`}
-                        label="لون هذه البطاقة"
+                        label={t("cardColorLabel")}
                         valueHex={msgHex}
                         autoMatchedHint={Boolean(autoMatchedMsgColor[msg.id])}
                         compact
+                        disabled={!canEdit}
+                        lang={lang}
                         onChangeHex={(hex) => {
                           setAutoMatchedMsgColor((prev) => ({ ...prev, [msg.id]: false }));
                           const c = hexToColorNumber(hex);
@@ -1336,28 +1335,30 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         }}
                       />
 
-                      {/* Primary Source Text Editor */}
                       <div>
                         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                           <label
                             htmlFor={`edit-text-${msg.id}`}
-                            className="text-[11px] text-slate-300"
+                            className="text-[11px] v-text-secondary"
                           >
-                            نص الرسالة الأساسي (يتُرجم تلقائياً للغات الثلاث عند التعديل)
+                            {t("msgBodyLabel")}
                           </label>
-                          <button
-                            type="button"
-                            disabled={isTranslating}
-                            onClick={() => handleManualTranslateNow(msg.id, msg.taskName, msg.text)}
-                            className="min-h-[28px] px-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-200 text-[10.5px] flex items-center gap-1 cursor-pointer"
-                          >
-                            <Languages className="w-3.5 h-3.5" />
-                            <span>{isTranslating ? "جارٍ الترجمة..." : "ترجمة تلقائية الآن"}</span>
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              disabled={isTranslating}
+                              onClick={() => handleManualTranslateNow(msg.id, msg.taskName, msg.text)}
+                              className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
+                            >
+                              <Languages className="w-3.5 h-3.5" />
+                              <span>{isTranslating ? t("translatingShort") : t("autoTranslateNow")}</span>
+                            </button>
+                          )}
                         </div>
                         <textarea
                           id={`edit-text-${msg.id}`}
                           rows={4}
+                          disabled={!canEdit}
                           value={msg.text}
                           onChange={(e) => {
                             const nextBody = e.target.value;
@@ -1366,15 +1367,14 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             else handleUpdateWeeklyMsg(msg.id, patch);
                             triggerAutoTranslateForMessage(msg.id, msg.taskName, nextBody);
                           }}
-                          className="w-full bg-[#0B0F17] border border-slate-700 rounded-lg p-2.5 text-[12px] text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500"
+                          className="w-full v-input rounded-lg p-2.5 text-[12px] leading-relaxed disabled:opacity-60"
                         />
                       </div>
 
-                      {/* Trilingual Saved Versions Editor Tabs (AR / EN / RU) */}
-                      <div className="rounded-xl bg-[#0B0F17] border border-slate-800 p-3 space-y-2.5">
+                      <div className="rounded-xl v-surface border v-border p-3 space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-200">
-                            النسخ الثلاث المحفوظة (تُرسل بالترتيب الثابت: عربي ← إنجليزي ← روسي)
+                          <span className="text-[11px] font-semibold v-text-primary">
+                            {t("savedVersionsTitle")}
                           </span>
                           <div className="flex items-center gap-1">
                             {(
@@ -1383,20 +1383,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                 { id: "en", label: "English (2)" },
                                 { id: "ru", label: "Русский (3)" }
                               ] as const
-                            ).map((t) => (
+                            ).map((tabItem) => (
                               <button
-                                key={t.id}
+                                key={tabItem.id}
                                 type="button"
                                 onClick={() =>
-                                  setActiveLangTab((prev) => ({ ...prev, [msg.id]: t.id }))
+                                  setActiveLangTab((prev) => ({ ...prev, [msg.id]: tabItem.id }))
                                 }
                                 className={`min-h-[28px] px-2.5 rounded-lg text-[10.5px] font-medium cursor-pointer ${
-                                  langTab === t.id
-                                    ? "bg-indigo-600 text-white"
-                                    : "bg-slate-800 text-slate-400 hover:text-slate-200"
+                                  langTab === tabItem.id ? "v-accent-btn" : "v-ghost-btn"
                                 }`}
                               >
-                                {t.label}
+                                {tabItem.label}
                               </button>
                             ))}
                           </div>
@@ -1405,7 +1403,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                         <div className="space-y-2" dir={langTab === "ar" ? "rtl" : "ltr"}>
                           <input
                             type="text"
-                            aria-label={`عنوان النسخة (${langTab})`}
+                            disabled={!canEdit}
+                            aria-label={`Title (${langTab})`}
                             value={msg.translations?.[langTab]?.title || ""}
                             onChange={(e) => {
                               const nextTr: TrilingualTranslations = {
@@ -1421,11 +1420,12 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                               else handleUpdateWeeklyMsg(msg.id, { translations: nextTr });
                             }}
                             placeholder="Title"
-                            className="w-full min-h-[34px] bg-[#121826] border border-slate-700 rounded-lg px-2.5 text-[11.5px] text-slate-100"
+                            className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px] disabled:opacity-60"
                           />
                           <textarea
                             rows={3}
-                            aria-label={`نص النسخة (${langTab})`}
+                            disabled={!canEdit}
+                            aria-label={`Text (${langTab})`}
                             value={msg.translations?.[langTab]?.text || ""}
                             onChange={(e) => {
                               const nextTr: TrilingualTranslations = {
@@ -1440,45 +1440,44 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                               if (isGollion) handleUpdateGollionMsg(msg.id, { translations: nextTr });
                               else handleUpdateWeeklyMsg(msg.id, { translations: nextTr });
                             }}
-                            className="w-full bg-[#121826] border border-slate-700 rounded-lg p-2 text-[11.5px] text-slate-200 leading-relaxed"
+                            className="w-full v-input rounded-lg p-2 text-[11.5px] leading-relaxed disabled:opacity-60"
                           />
                         </div>
                       </div>
 
-                      {/* Per-Message Card Images (Member Override + Admin Base Default Fallback + Auto Color Match) */}
                       <div className="space-y-2.5 pt-1">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <ImageField
                             id={`msg-thumb-${msg.id}`}
-                            label="صورة Thumbnail للمهمة"
-                            hint="الحذف يعيد الأساسية · تنسّق اللون"
+                            label={t("thumbLabel")}
+                            hint={t("thumbHint")}
                             value={msg.thumbnail || ""}
                             fallbackDefaultValue={msg.defaultThumbnail || section.defaultThumbnail || ""}
-                            onChange={(val) =>
-                              handleMessageImageWithAutoColor(msg, "thumbnail", val)
-                            }
+                            onChange={(val) => handleMessageImageWithAutoColor(msg, "thumbnail", val)}
                             previewShape="square"
+                            readOnly={!canEdit}
+                            lang={lang}
                           />
                           <ImageField
                             id={`msg-img-${msg.id}`}
-                            label="صورة Image السفلية للمهمة"
-                            hint="الحذف يعيد الأساسية · تنسّق اللون"
+                            label={t("wideImgLabel")}
+                            hint={t("wideImgHint")}
                             value={msg.image || ""}
                             fallbackDefaultValue={msg.defaultImage || section.defaultImage || ""}
-                            onChange={(val) =>
-                              handleMessageImageWithAutoColor(msg, "image", val)
-                            }
+                            onChange={(val) => handleMessageImageWithAutoColor(msg, "image", val)}
                             previewShape="wide"
+                            readOnly={!canEdit}
+                            lang={lang}
                           />
                         </div>
 
-                        {isAdmin ? (
-                          <div className="rounded-xl bg-[#0B0F17] border border-amber-500/25 p-2.5 flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                        {isPrimaryAdmin ? (
+                          <div className="rounded-xl v-surface border v-border p-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px]" style={{ color: "var(--warn-text)" }}>
                               <ShieldCheck className="w-3.5 h-3.5" />
-                              <span>اعتماد صور هذه المهمة كأساسية (محمية من الأعضاء)</span>
+                              <span>{t("adminDefaultsTitle")}</span>
                               {msg.defaultImagesConfirmed && (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                               )}
                             </div>
                             <div className="flex items-center gap-1.5">
@@ -1496,9 +1495,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                     handleUpdateWeeklyMsg(msg.id, patch, { autoSaveImmediate: true });
                                   }
                                 }}
-                                className="min-h-[30px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[10.5px] font-semibold cursor-pointer"
+                                className="min-h-[30px] px-2.5 rounded-lg v-warn-box text-[10.5px] font-semibold cursor-pointer"
                               >
-                                تأكيد كصورة أساسية للمهمة
+                                {t("confirmAdminDefaults")}
                               </button>
                               {(msg.defaultThumbnail || msg.defaultImage) && (
                                 <button
@@ -1515,38 +1514,39 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                       handleUpdateWeeklyMsg(msg.id, patch, { autoSaveImmediate: true });
                                     }
                                   }}
-                                  className="min-h-[30px] px-2 rounded-lg bg-rose-500/10 text-rose-300 text-[10.5px] cursor-pointer"
+                                  className="min-h-[30px] px-2 rounded-lg v-err-box text-[10.5px] cursor-pointer"
                                 >
-                                  إلغاء الأساسية
+                                  {t("delete")}
                                 </button>
                               )}
                             </div>
                           </div>
                         ) : (
                           (msg.defaultThumbnail || msg.defaultImage) && (
-                            <div className="text-[10.5px] text-amber-300/90 flex items-center gap-1.5">
+                            <div className="text-[10.5px] flex items-center gap-1.5" style={{ color: "var(--warn-text)" }}>
                               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                توجد صورة أساسية مؤكدة من الـ Admin لهذه المهمة وتعود تلقائياً إذا حذفت صورتك.
-                              </span>
+                              <span>{t("adminDefaultsNote")}</span>
                             </div>
                           )
                         )}
                       </div>
 
-                      {/* Card Footer Actions (Save Button + Delete + Collapse) */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMessage(msg.id)}
-                          className="min-h-[34px] px-3 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 text-[11px] flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>حذف الرسالة</span>
-                        </button>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t v-border">
+                        {canEdit ? (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMessage(msg.id)}
+                            className="min-h-[34px] px-3 rounded-lg v-err-box text-[11px] flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{t("deleteMsg")}</span>
+                          </button>
+                        ) : (
+                          <span />
+                        )}
 
                         <div className="flex items-center gap-2">
-                          {isDirty && (
+                          {isDirty && canEdit && (
                             <button
                               type="button"
                               disabled={saving}
@@ -1554,16 +1554,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                               className="min-h-[34px] px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
                             >
                               <Save className="w-3.5 h-3.5" />
-                              <span>{saving ? "جارٍ الحفظ..." : "حفظ التعديل"}</span>
+                              <span>{saving ? t("saving") : t("saveEdit")}</span>
                             </button>
                           )}
 
                           <button
                             type="button"
                             onClick={() => setExpandedId(null)}
-                            className="min-h-[34px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
+                            className="min-h-[34px] px-3 rounded-lg v-ghost-btn text-[11px] cursor-pointer"
                           >
-                            طي التفاصيل
+                            {t("collapseDetails")}
                           </button>
                         </div>
                       </div>

@@ -1,18 +1,34 @@
 import React, { useState } from "react";
-import { ArrowRight, KeyRound, Lock, LogIn, Mail, ShieldCheck, User } from "lucide-react";
+import { ArrowRight, KeyRound, Lock, LogIn, Mail, User } from "lucide-react";
+import { createTranslator } from "../i18n";
+import { DashboardLang, DashboardTheme } from "../types";
+import { ALLIANCE_LOGO_PATH } from "../utils/permissions";
+import { ThemeLangSwitcher } from "./ThemeLangSwitcher";
 
 interface LoginScreenProps {
+  lang: DashboardLang;
+  theme: DashboardTheme;
+  onChangeLang: (lang: DashboardLang) => void;
+  onChangeTheme: (theme: DashboardTheme) => void;
   onLogin: (identifier: string, password: string, rememberMe: boolean) => Promise<void>;
   error: string | null;
   loading: boolean;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loading }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  lang,
+  theme,
+  onChangeLang,
+  onChangeTheme,
+  onLogin,
+  error,
+  loading
+}) => {
+  const t = createTranslator(lang);
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [rememberMe, setRememberMe] = useState(true);
 
-  // Forgot password modal state
   const [showForgot, setShowForgot] = useState(false);
   const [resetStep, setResetStep] = useState<"email" | "code">("email");
   const [resetEmail, setResetEmail] = useState("");
@@ -86,19 +102,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
     }
   };
 
+  const isRtl = lang === "ar";
+
   return (
-    <main className="min-h-screen w-full bg-[#0B0F17] flex items-center justify-center px-4 py-8">
-      <div className="w-full max-w-[420px] bg-[#121826] border border-slate-800/90 rounded-2xl p-5 sm:p-7 shadow-2xl">
+    <main className="min-h-screen w-full v-canvas flex flex-col items-center justify-center px-4 py-6 gap-4">
+      <ThemeLangSwitcher
+        lang={lang}
+        theme={theme}
+        onChangeLang={onChangeLang}
+        onChangeTheme={onChangeTheme}
+        compact
+      />
+
+      <div className="w-full max-w-[440px] v-surface border v-border rounded-2xl p-5 sm:p-7 shadow-xl">
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-12 h-12 rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex items-center justify-center text-indigo-300 mb-3">
-            <ShieldCheck className="w-6 h-6" />
+          <div className="w-20 h-20 rounded-2xl v-surface-2 border v-border flex items-center justify-center p-1.5 mb-3 shadow-md">
+            <img
+              src={ALLIANCE_LOGO_PATH}
+              alt="Valhalla Alliance Emblem"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
           </div>
-          <h1 className="text-[16.5px] sm:text-[18.5px] font-bold text-slate-100 leading-snug">
-            إدارة تنبيهات Valhalla
+          <h1 className="text-[17px] sm:text-[19px] font-bold v-text-primary leading-snug">
+            {t("appName")}
           </h1>
-          <p className="text-[11.5px] sm:text-[12.5px] text-slate-400 mt-1">
-            تسجيل الدخول لإدارة التنبيهات المجدولة بتوقيت السعودية (Asia/Riyadh)
-          </p>
+          <p className="text-[11.5px] sm:text-[12.5px] v-text-muted mt-1">{t("loginSubtitle")}</p>
         </div>
 
         {!showForgot ? (
@@ -106,12 +135,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
             <div>
               <label
                 htmlFor="login-identifier"
-                className="block text-[11.5px] sm:text-[12.5px] font-medium text-slate-300 mb-1.5"
+                className="block text-[11.5px] sm:text-[12.5px] font-medium v-text-secondary mb-1.5"
               >
-                اسم المستخدم أو البريد الإلكتروني
+                {t("identifierLabel")}
               </label>
               <div className="relative">
-                <User className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <User
+                  className={`w-4 h-4 v-text-muted absolute ${
+                    isRtl ? "right-3" : "left-3"
+                  } top-1/2 -translate-y-1/2 pointer-events-none`}
+                />
                 <input
                   id="login-identifier"
                   name="identifier"
@@ -120,8 +153,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="اسم المستخدم أو name@example.com"
-                  className="w-full min-h-[42px] bg-[#0B0F17] border border-slate-700/80 rounded-xl pr-9 pl-3 py-2 text-[12px] sm:text-[13px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
+                  placeholder={t("identifierPlaceholder")}
+                  className={`w-full min-h-[42px] v-input rounded-xl ${
+                    isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
+                  } py-2 text-[12px] sm:text-[13px] transition-colors`}
                 />
               </div>
             </div>
@@ -129,12 +164,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
             <div>
               <label
                 htmlFor="login-password"
-                className="block text-[11.5px] sm:text-[12.5px] font-medium text-slate-300 mb-1.5"
+                className="block text-[11.5px] sm:text-[12.5px] font-medium v-text-secondary mb-1.5"
               >
-                كلمة المرور
+                {t("passwordLabel")}
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Lock
+                  className={`w-4 h-4 v-text-muted absolute ${
+                    isRtl ? "right-3" : "left-3"
+                  } top-1/2 -translate-y-1/2 pointer-events-none`}
+                />
                 <input
                   id="login-password"
                   name="password"
@@ -144,20 +183,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••"
-                  className="w-full min-h-[42px] bg-[#0B0F17] border border-slate-700/80 rounded-xl pr-9 pl-3 py-2 text-[12px] sm:text-[13px] text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500 transition-colors"
+                  className={`w-full min-h-[42px] v-input rounded-xl ${
+                    isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
+                  } py-2 text-[12px] sm:text-[13px] transition-colors`}
                 />
               </div>
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11.5px]">
-              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+              <label className="inline-flex items-center gap-2 v-text-secondary cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={rememberMe}
                   onChange={(e) => setRememberMe(e.target.checked)}
-                  className="rounded border-slate-600 bg-[#0B0F17] text-indigo-500 focus:ring-indigo-500"
+                  className="rounded border-slate-500 accent-[var(--accent)]"
                 />
-                <span>حفظ بياناتي</span>
+                <span>{t("rememberMe")}</span>
               </label>
 
               <button
@@ -167,17 +208,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                   setResetMsg(null);
                   setResetStep("email");
                 }}
-                className="text-indigo-300 hover:text-indigo-200 underline-offset-2 hover:underline cursor-pointer"
+                className="underline-offset-2 hover:underline cursor-pointer font-medium"
+                style={{ color: "var(--accent-text)" }}
               >
-                نسيت بيانات تسجيل الدخول؟
+                {t("forgotPassword")}
               </button>
             </div>
 
             {error && (
-              <div
-                role="alert"
-                className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3 py-2.5 text-[11.5px] text-rose-300"
-              >
+              <div role="alert" className="rounded-xl v-err-box px-3 py-2.5 text-[11.5px]">
                 {error}
               </div>
             )}
@@ -185,41 +224,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
             <button
               type="submit"
               disabled={loading || !identifier.trim() || !password}
-              className="w-full min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-[12.5px] sm:text-[13.5px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[44px] rounded-xl v-accent-btn disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-[12.5px] sm:text-[13.5px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
-              <span>{loading ? "جارٍ التحقق..." : "دخول إلى لوحة التحكم"}</span>
+              <span>{loading ? t("loginLoading") : t("loginBtn")}</span>
             </button>
 
-            <p className="pt-2 border-t border-slate-800/80 text-center text-[10.5px] sm:text-[11px] text-slate-500">
-              يتم إنشاء حسابات الأعضاء حصرياً من قبل الـ Admin من داخل لوحة التحكم.
+            <p className="pt-2 border-t v-border text-center text-[10.5px] sm:text-[11px] v-text-muted">
+              {t("loginFooterNote")}
             </p>
           </form>
         ) : (
           <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-800/80 pb-2.5">
-              <div className="flex items-center gap-2 text-indigo-300 font-bold text-[13.5px]">
+            <div className="flex items-center justify-between border-b v-border pb-2.5">
+              <div
+                className="flex items-center gap-2 font-bold text-[13.5px]"
+                style={{ color: "var(--accent-text)" }}
+              >
                 <KeyRound className="w-4 h-4" />
-                <span>استعادة بيانات الدخول</span>
+                <span>{t("resetTitle")}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowForgot(false)}
-                className="text-[11.5px] text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+                className="text-[11.5px] v-text-muted hover:opacity-80 flex items-center gap-1 cursor-pointer"
               >
-                <ArrowRight className="w-3.5 h-3.5" />
-                <span>العودة</span>
+                <ArrowRight className={`w-3.5 h-3.5 ${!isRtl ? "rotate-180" : ""}`} />
+                <span>{t("back")}</span>
               </button>
             </div>
 
             {resetStep === "email" ? (
               <form onSubmit={handleRequestReset} className="space-y-3">
                 <div>
-                  <label htmlFor="reset-email" className="block text-[11.5px] text-slate-300 mb-1.5">
-                    البريد الإلكتروني المسجّل في الحساب
+                  <label htmlFor="reset-email" className="block text-[11.5px] v-text-secondary mb-1.5">
+                    {t("resetEmailLabel")}
                   </label>
                   <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Mail
+                      className={`w-4 h-4 v-text-muted absolute ${
+                        isRtl ? "right-3" : "left-3"
+                      } top-1/2 -translate-y-1/2 pointer-events-none`}
+                    />
                     <input
                       id="reset-email"
                       type="email"
@@ -228,17 +274,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                       value={resetEmail}
                       onChange={(e) => setResetEmail(e.target.value)}
                       placeholder="member@example.com"
-                      className="w-full min-h-[42px] bg-[#0B0F17] border border-slate-700/80 rounded-xl pr-9 pl-3 py-2 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                      className={`w-full min-h-[42px] v-input rounded-xl ${
+                        isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
+                      } py-2 text-[12px]`}
                     />
                   </div>
                 </div>
 
                 {resetMsg && (
                   <div
-                    className={`rounded-xl px-3 py-2.5 text-[11.5px] border ${
-                      resetMsg.type === "ok"
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                    className={`rounded-xl px-3 py-2.5 text-[11.5px] ${
+                      resetMsg.type === "ok" ? "v-ok-box" : "v-err-box"
                     }`}
                   >
                     {resetMsg.text}
@@ -248,16 +294,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                 <button
                   type="submit"
                   disabled={resetLoading || !resetEmail.trim()}
-                  className="w-full min-h-[42px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-semibold text-[12px] cursor-pointer"
+                  className="w-full min-h-[42px] rounded-xl v-accent-btn disabled:opacity-50 font-semibold text-[12px] cursor-pointer"
                 >
-                  {resetLoading ? "جارٍ الإرسال..." : "إرسال رمز الاستعادة عبر البريد"}
+                  {resetLoading ? t("sending") : t("sendResetCode")}
                 </button>
               </form>
             ) : (
               <form onSubmit={handleConfirmReset} className="space-y-3">
                 <div>
-                  <label htmlFor="reset-code" className="block text-[11.5px] text-slate-300 mb-1">
-                    رمز التحقق المرسل للبريد الإلكتروني
+                  <label htmlFor="reset-code" className="block text-[11.5px] v-text-secondary mb-1">
+                    {t("resetCodeLabel")}
                   </label>
                   <input
                     id="reset-code"
@@ -267,13 +313,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value)}
                     placeholder="123456"
-                    className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700/80 rounded-xl px-3 text-[12.5px] font-mono text-slate-100 focus:outline-none focus:border-indigo-500"
+                    className="w-full min-h-[40px] v-input rounded-xl px-3 text-[12.5px] font-mono"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="reset-new-pass" className="block text-[11.5px] text-slate-300 mb-1">
-                    كلمة المرور الجديدة
+                  <label htmlFor="reset-new-pass" className="block text-[11.5px] v-text-secondary mb-1">
+                    {t("resetNewPassLabel")}
                   </label>
                   <input
                     id="reset-new-pass"
@@ -281,17 +327,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                     required
                     value={resetNewPass}
                     onChange={(e) => setResetNewPass(e.target.value)}
-                    placeholder="3 أحرف على الأقل"
-                    className="w-full min-h-[40px] bg-[#0B0F17] border border-slate-700/80 rounded-xl px-3 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                    placeholder="••••••"
+                    className="w-full min-h-[40px] v-input rounded-xl px-3 text-[12px]"
                   />
                 </div>
 
                 {resetMsg && (
                   <div
-                    className={`rounded-xl px-3 py-2.5 text-[11.5px] border ${
-                      resetMsg.type === "ok"
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                    className={`rounded-xl px-3 py-2.5 text-[11.5px] ${
+                      resetMsg.type === "ok" ? "v-ok-box" : "v-err-box"
                     }`}
                   >
                     {resetMsg.text}
@@ -303,7 +347,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin, error, loadin
                   disabled={resetLoading || !resetCode.trim() || resetNewPass.length < 3}
                   className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-[12px] cursor-pointer"
                 >
-                  {resetLoading ? "جارٍ التحديث..." : "تأكيد كلمة المرور الجديدة"}
+                  {resetLoading ? t("updating") : t("confirmResetBtn")}
                 </button>
               </form>
             )}

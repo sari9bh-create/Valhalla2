@@ -1,20 +1,32 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Calendar, Check, CheckCircle2, Clock, Copy, Database, Play, RefreshCw, Search } from "lucide-react";
-import { AppConfig, CronPingStatus, CronResponse } from "../types";
 import {
-  DAY_SHORT_AR,
+  AlertTriangle,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Database,
+  Play,
+  RefreshCw,
+  Search
+} from "lucide-react";
+import { DAY_SHORT_BY_LANG, createTranslator } from "../i18n";
+import { AppConfig, CronPingStatus, CronResponse, DashboardLang } from "../types";
+import {
   colorNumberToHex,
   computeNextSendAtClient,
   formatCountdownAr,
   formatIsoDateAr,
-  formatTime12HourAr,
   formatTime12HourCompact,
+  formatTime12HourLoc,
   getClientGollionCycleDay,
   getRiyadhNowParts
 } from "../utils/clientHelpers";
 
 interface ScheduleOverviewViewProps {
   config: AppConfig;
+  lang: DashboardLang;
   storageMode: string;
   onRunCron: () => Promise<CronResponse | null>;
   runningCron: boolean;
@@ -28,6 +40,7 @@ interface ScheduleOverviewViewProps {
 
 export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   config,
+  lang,
   storageMode,
   onRunCron,
   runningCron,
@@ -38,6 +51,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   refreshing = false,
   onSelectSection
 }) => {
+  const t = createTranslator(lang);
+  const dayShorts = DAY_SHORT_BY_LANG[lang];
+  const isRtl = lang === "ar";
+
   const [now, setNow] = useState(() => new Date());
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
   const [queueQuery, setQueueQuery] = useState("");
@@ -51,7 +68,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       setCopiedCronUrl(true);
       window.setTimeout(() => setCopiedCronUrl(false), 2500);
     } catch {
-      // ignore clipboard error
+      // ignore
     }
   };
 
@@ -60,13 +77,12 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
     return () => clearInterval(timer);
   }, []);
 
-  const riyadh = useMemo(() => getRiyadhNowParts(now), [now]);
+  const riyadh = useMemo(() => getRiyadhNowParts(now, lang), [now, lang]);
   const gollionCycle = useMemo(
     () => getClientGollionCycleDay(config.gollionAnchorDate, now),
     [config.gollionAnchorDate, now]
   );
 
-  // Ordered queue of all upcoming tasks (soonest first, recently sent pushed to bottom)
   const upcomingQueue = useMemo(() => {
     const list: Array<{
       id: string;
@@ -93,8 +109,8 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       const sec = config.sections[msg.channel];
       const isEnabled = msg.enabled && (sec ? sec.enabled : true);
       const nextDate = computeNextSendAtClient(msg, config.gollionAnchorDate, now, false);
-      const daysText = msg.days.map((d) => DAY_SHORT_AR[d]).join("، ");
-      const timesText = msg.times.map(formatTime12HourCompact).join("، ");
+      const daysText = msg.days.map((d) => dayShorts[d]).join(" · ");
+      const timesText = msg.times.map((tm) => formatTime12HourCompact(tm, lang)).join(" · ");
       list.push({
         id: msg.id,
         taskName: msg.taskName,
@@ -115,13 +131,15 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       list.push({
         id: gm.id,
         taskName: gm.taskName,
-        sectionName: sec?.name || "فخ الغوليون",
+        sectionName: sec?.name || "Gollion",
         sectionId: "gollion",
         colorHex: colorNumberToHex(gm.color ?? sec?.color),
         nextDate,
         enabled: isEnabled,
         hasChannel: hasEnabledChannel("gollion", gm.id),
-        scheduleLabel: `اليوم ${gm.cycleDay} · ${gm.times.map(formatTime12HourCompact).join("، ")}`
+        scheduleLabel: `${t("dayWord")} ${gm.cycleDay} · ${gm.times
+          .map((tm) => formatTime12HourCompact(tm, lang))
+          .join(" · ")}`
       });
     }
 
@@ -133,7 +151,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
     });
 
     return list;
-  }, [config.weeklyMessages, config.gollionMessages, config.sections, config.channels, config.gollionAnchorDate, now]);
+  }, [config.weeklyMessages, config.gollionMessages, config.sections, config.channels, config.gollionAnchorDate, now, lang]);
 
   const filteredQueue = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
@@ -154,10 +172,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
   const storageLabel =
     storageMode === "upstash"
-      ? "Upstash Redis REST (سحابي)"
+      ? "Upstash Redis REST"
       : storageMode === "kv"
-      ? "Vercel KV (سحابي)"
-      : "تخزين محلي (معاينة — يُربط تلقائياً بـ Upstash عند إضافة متغيرات البيئة)";
+      ? "Vercel KV"
+      : "Local Preview";
 
   const heartNextDate = useMemo(
     () =>
@@ -177,70 +195,68 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Top KPI Summary Strip — Exclusive Asia/Riyadh 12h Clock */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5">
-          <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-indigo-400" />
-            <span>التوقيت السعودي (Asia/Riyadh)</span>
+        <div className="v-surface border v-border rounded-2xl p-3.5">
+          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5" style={{ color: "var(--accent-text)" }} />
+            <span>{t("saudiTimeTitle")}</span>
           </div>
-          <div className="text-[15px] sm:text-[17px] font-bold font-mono text-slate-100 tabular-nums mt-1">
+          <div className="text-[15px] sm:text-[17px] font-bold font-mono v-text-primary tabular-nums mt-1">
             {riyadh.time12}
           </div>
-          <div className="text-[10.5px] text-slate-400 mt-0.5">
+          <div className="text-[10.5px] v-text-muted mt-0.5">
             {riyadh.dayName} · {riyadh.dateStr}
           </div>
         </div>
 
-        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5">
-          <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+        <div className="v-surface border v-border rounded-2xl p-3.5">
+          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
             <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-            <span>دورة فخ الغوليون</span>
+            <span>{t("gollionCardTitle")}</span>
           </div>
-          <div className="text-[15px] sm:text-[17px] font-bold font-mono text-amber-300 tabular-nums mt-1">
-            {gollionCycle.started ? `#${gollionCycle.cycleIndex + 1} · اليوم ${gollionCycle.cycleDay}` : "لم تبدأ"}
+          <div className="text-[15px] sm:text-[17px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--warn-text)" }}>
+            {gollionCycle.started ? `#${gollionCycle.cycleIndex + 1} · ${t("dayWord")} ${gollionCycle.cycleDay}` : t("stopped")}
           </div>
-          <div className="text-[10.5px] text-slate-400 mt-0.5">
-            دورة كل 48 ساعة حسب التاريخ السعودي
-          </div>
+          <div className="text-[10.5px] v-text-muted mt-0.5">48h Cycle</div>
         </div>
 
-        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5">
-          <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-            <span>مهام اليوم ({riyadh.dayName})</span>
+        <div className="v-surface border v-border rounded-2xl p-3.5">
+          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-emerald-500" />
+            <span>
+              {t("todayTasksTitle")} ({riyadh.dayName})
+            </span>
           </div>
-          <div className="text-[16px] sm:text-[18px] font-bold font-mono text-emerald-300 tabular-nums mt-1">
+          <div className="text-[16px] sm:text-[18px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--ok-text)" }}>
             {todaysCount}
           </div>
-          <div className="text-[10.5px] text-slate-400 mt-0.5">
-            إجمالي المهام في النظام: {upcomingQueue.length}
+          <div className="text-[10.5px] v-text-muted mt-0.5 tabular-nums">
+            Total: {upcomingQueue.length}
           </div>
         </div>
 
-        <div className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5">
-          <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+        <div className="v-surface border v-border rounded-2xl p-3.5">
+          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
             <Database className="w-3.5 h-3.5 text-sky-400" />
-            <span>قاعدة البيانات</span>
+            <span>{t("dbCardTitle")}</span>
           </div>
-          <div className="text-[12.5px] sm:text-[13.5px] font-bold text-sky-300 mt-1.5 leading-snug">
-            {storageMode === "local" ? "وضع المعاينة المحلي" : "متصل بالسحابة"}
+          <div className="text-[12.5px] sm:text-[13.5px] font-bold v-text-primary mt-1.5 leading-snug">
+            {storageMode === "local" ? "Local" : "Cloud"}
           </div>
-          <div className="text-[10.5px] text-slate-400 mt-0.5 truncate" title={storageLabel}>
+          <div className="text-[10.5px] v-text-muted mt-0.5 truncate" title={storageLabel}>
             {storageLabel}
           </div>
         </div>
       </div>
 
-      {/* Manual Cron Execution Card */}
-      <section className="bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3">
+      <section className="v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-              مجدول الإرسال التلقائي (/api/cron)
+            <h2 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+              {t("cronRunnerTitle")}
             </h2>
-            <p className="text-[11px] sm:text-[12px] text-slate-400 mt-0.5">
-              يفحص التوقيت السعودي (Asia/Riyadh) كل دقيقة ويرسل الرسالة المنسقة باللغات الثلاث مع نقل الرسالة المرسلة تلقائياً لأسفل القائمة.
+            <p className="text-[11px] sm:text-[12px] v-text-muted mt-0.5">
+              Asia/Riyadh · AR → EN → RU
             </p>
           </div>
 
@@ -248,50 +264,44 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             type="button"
             disabled={runningCron}
             onClick={onRunCron}
-            className="min-h-[40px] px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[12px] font-semibold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+            className="min-h-[40px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
           >
             <Play className="w-4 h-4" />
-            <span>{runningCron ? "جارٍ الفحص..." : "تشغيل الفحص الآن"}</span>
+            <span>{runningCron ? t("checkingCron") : t("runCronNow")}</span>
           </button>
         </div>
 
-        {/* External Cron Setup Helper (required on Vercel Hobby for per-minute automatic execution) */}
-        <div className="rounded-xl bg-[#0B0F17] border border-slate-800/90 p-3 space-y-2">
+        <div className="rounded-xl v-surface-2 border v-border p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[11.5px] font-semibold text-indigo-300">
-              رابط المجدول التلقائي الخارجي (cron-job.org — كل 1 دقيقة)
+            <span className="text-[11.5px] font-semibold" style={{ color: "var(--accent-text)" }}>
+              cron-job.org (/api/cron)
             </span>
             <button
               type="button"
               onClick={handleCopyCronUrl}
-              className="min-h-[30px] px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[30px] px-2.5 rounded-lg v-ghost-btn text-[11px] flex items-center gap-1.5 cursor-pointer"
             >
               {copiedCronUrl ? (
-                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{copiedCronUrl ? "تم نسخ الرابط" : "نسخ رابط المجدول"}</span>
+              <span>{copiedCronUrl ? t("copiedBtn") : "Copy URL"}</span>
             </button>
           </div>
           <div
             dir="ltr"
-            className="text-[11px] font-mono text-slate-300 bg-[#121826] border border-slate-800 rounded-lg px-2.5 py-1.5 overflow-x-auto"
+            className="text-[11px] font-mono v-input rounded-lg px-2.5 py-1.5 overflow-x-auto"
           >
             {cronEndpointUrl}
           </div>
-          <p className="text-[10.5px] text-slate-400 leading-relaxed">
-            على خطة Vercel المجانية يجب تفعيل استدعاء هذا الرابط كل دقيقة عبر cron-job.org.{" "}
-            {cronSecretEnabled ? (
-              <span className="text-amber-300 font-semibold">
-                تنبيه: متغير <span className="font-mono">CRON_SECRET</span> مفعّل حالياً في Vercel، لذا يجب إضافة <span dir="ltr" className="font-mono text-slate-200">?secret=YOUR_SECRET</span> في نهاية الرابط أو ترويسة <span dir="ltr" className="font-mono text-slate-200">Authorization: Bearer YOUR_SECRET</span> (أو حذف CRON_SECRET من Vercel ثم Redeploy).
-              </span>
-            ) : (
-              <span>لا يوجد CRON_SECRET مفعّل حالياً — الرابط أعلاه يعمل مباشرة في cron-job.org.</span>
-            )}
-          </p>
 
-          {/* External Cron Connectivity Diagnostic */}
+          {cronSecretEnabled && (
+            <p className="text-[10.5px] font-mono" style={{ color: "var(--warn-text)" }}>
+              CRON_SECRET enabled: ?secret=YOUR_SECRET
+            </p>
+          )}
+
           {(() => {
             const ext = cronPing?.external || null;
             const extAtMs = ext?.at ? Date.parse(ext.at) : 0;
@@ -299,13 +309,13 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
             if (ext && ext.status === 401) {
               return (
-                <div className="rounded-lg bg-rose-500/10 border border-rose-500/35 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-start gap-2 text-rose-200">
-                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div className="rounded-lg v-err-box px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-bold">فشل مصادقة المجدول الخارجي (401 Unauthorized)</div>
-                      <div className="text-rose-300/90 mt-0.5">
-                        {ext.error || "CRON_SECRET غير متطابق."} · آخر محاولة: {formatIsoDateAr(ext.at)}
+                      <div className="font-bold">401 Unauthorized</div>
+                      <div className="mt-0.5">
+                        {ext.error || "CRON_SECRET mismatch."} · {formatIsoDateAr(ext.at, lang)}
                       </div>
                     </div>
                   </div>
@@ -314,10 +324,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                       type="button"
                       onClick={onRefreshStatus}
                       disabled={refreshing}
-                      className="min-h-[30px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                      className="min-h-[30px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
-                      <span>تحديث الحالة</span>
+                      <span>{t("refresh")}</span>
                     </button>
                   )}
                 </div>
@@ -326,13 +336,13 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
             if (ext && ext.ok && ageMin !== null && ageMin <= 5) {
               return (
-                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-start gap-2 text-emerald-200">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="rounded-lg v-ok-box px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-bold">المجدول التلقائي الخارجي متصل ويعمل</div>
-                      <div className="text-emerald-300/85 mt-0.5">
-                        آخر استدعاء من cron-job.org: {formatIsoDateAr(ext.at)} (منذ {ageMin} دقيقة)
+                      <div className="font-bold">cron-job.org Active</div>
+                      <div className="mt-0.5">
+                        {formatIsoDateAr(ext.at, lang)} ({ageMin}m)
                       </div>
                     </div>
                   </div>
@@ -341,10 +351,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                       type="button"
                       onClick={onRefreshStatus}
                       disabled={refreshing}
-                      className="min-h-[30px] px-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                      className="min-h-[30px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
-                      <span>تحديث الحالة</span>
+                      <span>{t("refresh")}</span>
                     </button>
                   )}
                 </div>
@@ -352,19 +362,12 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             }
 
             return (
-              <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-start gap-2 text-amber-200">
-                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="rounded-lg v-warn-box px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-bold">
-                      {ext
-                        ? `توقف الاتصال التلقائي منذ ${ageMin} دقيقة`
-                        : "لم يصل أي استدعاء تلقائي من cron-job.org حتى الآن"}
-                    </div>
-                    <div className="text-amber-300/90 mt-0.5 leading-relaxed">
-                      {ext
-                        ? `آخر اتصال مسجّل: ${formatIsoDateAr(ext.at)} — تأكد أن المهمة مفعّلة في cron-job.org كل دقيقة.`
-                        : "الإرسال التلقائي في وقته يتطلب اتصال cron-job.org بهذا الرابط كل دقيقة (وتأكد من عدم حظر الرابط بواسطة Vercel Deployment Protection)."}
+                      {ext ? `Cron idle (${ageMin}m)` : "Waiting for external cron"}
                     </div>
                   </div>
                 </div>
@@ -373,10 +376,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                     type="button"
                     onClick={onRefreshStatus}
                     disabled={refreshing}
-                    className="min-h-[30px] px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100 text-[10.5px] font-medium flex items-center gap-1 self-end sm:self-center shrink-0 cursor-pointer"
+                    className="min-h-[30px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${refreshing ? "animate-spin" : ""}`} />
-                    <span>تحقق الآن</span>
+                    <span>{t("refresh")}</span>
                   </button>
                 )}
               </div>
@@ -385,28 +388,22 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
         </div>
 
         {lastCronResult && (
-          <div className="rounded-xl bg-[#0B0F17] border border-slate-800 p-3 space-y-2 text-[11.5px]">
+          <div className="rounded-xl v-surface-2 border v-border p-3 space-y-2 text-[11.5px]">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-slate-200">
-                نتيجة آخر فحص ({formatTime12HourAr(lastCronResult.riyadh?.hhmm || "")} بتوقيت السعودية):
+              <span className="font-semibold v-text-primary">
+                {formatTime12HourLoc(lastCronResult.riyadh?.hhmm || "", lang)}
               </span>
-              <span className="font-mono text-slate-300 tabular-nums">
-                تم الإرسال: {lastCronResult.sentCount} · أخطاء: {lastCronResult.errorCount}
+              <span className="font-mono v-text-secondary tabular-nums">
+                Sent: {lastCronResult.sentCount} · Errors: {lastCronResult.errorCount}
               </span>
             </div>
 
-            {lastCronResult.logs.length === 0 ? (
-              <p className="text-slate-400">لا توجد مهام مستحقة في هذه الدقيقة.</p>
-            ) : (
+            {lastCronResult.logs.length > 0 && (
               <div className="space-y-1.5">
                 {lastCronResult.logs.map((log, i) => (
                   <div
                     key={`${log.id || log.taskName}-${i}`}
-                    className={`rounded-lg px-2.5 py-1.5 border ${
-                      log.ok
-                        ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-200"
-                        : "bg-rose-500/10 border-rose-500/25 text-rose-200"
-                    }`}
+                    className={`rounded-lg px-2.5 py-1.5 ${log.ok ? "v-ok-box" : "v-err-box"}`}
                   >
                     <div className="font-medium">{log.taskName}</div>
                     {log.error && <div className="text-[10.5px] mt-0.5">{log.error}</div>}
@@ -418,64 +415,77 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
         )}
       </section>
 
-      {/* Upcoming Ordered Queue + Gollion/Heart Schedule */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-7 bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3">
+        <section className="lg:col-span-7 v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-              طابور الإرسال القادم ({filteredQueue.length})
+            <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+              {t("upcomingQueueTitle")} ({filteredQueue.length})
             </h3>
             <div className="relative w-full sm:w-56">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search
+                className={`w-3.5 h-3.5 v-text-muted absolute ${
+                  isRtl ? "right-2.5" : "left-2.5"
+                } top-1/2 -translate-y-1/2 pointer-events-none`}
+              />
               <input
                 type="search"
                 value={queueQuery}
                 onChange={(e) => setQueueQuery(e.target.value)}
-                placeholder="ابحث في الطابور..."
-                aria-label="بحث في طابور الإرسال القادم"
-                className="w-full min-h-[34px] bg-[#0B0F17] border border-slate-700/80 rounded-lg pr-8 pl-2.5 py-1 text-[11.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+                placeholder={t("searchQueuePlaceholder")}
+                aria-label={t("searchQueuePlaceholder")}
+                className={`w-full min-h-[34px] v-input rounded-lg ${
+                  isRtl ? "pr-8 pl-2.5" : "pl-8 pr-2.5"
+                } py-1 text-[11.5px]`}
               />
             </div>
           </div>
+
           <div className="space-y-2 max-h-[440px] overflow-y-auto">
             {filteredQueue.length === 0 ? (
-              <div className="rounded-xl bg-[#0B0F17] border border-slate-800/80 p-4 text-center text-[11.5px] text-slate-400">
-                لا توجد مهام مطابقة للبحث في طابور الإرسال.
+              <div className="rounded-xl v-surface-2 border v-border p-4 text-center text-[11.5px] v-text-muted">
+                {t("noMatchingMessages")}
               </div>
             ) : (
-              filteredQueue.map((t) => (
+              filteredQueue.map((item) => (
                 <button
-                  key={t.id}
+                  key={item.id}
                   type="button"
-                  onClick={() => onSelectSection(t.sectionId)}
-                  style={{ borderRightColor: t.colorHex }}
-                  className="w-full text-right rounded-xl bg-[#0B0F17] hover:bg-[#161E31] border border-slate-800/90 border-r-4 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  onClick={() => onSelectSection(item.sectionId)}
+                  className="w-full text-start rounded-xl v-surface-2 hover:opacity-95 border v-border px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <span
-                        className={`text-[12px] font-semibold truncate ${
-                          t.enabled ? "text-slate-100" : "text-slate-500 line-through"
-                        }`}
-                      >
-                        {t.taskName}
-                      </span>
-                      {t.enabled && !t.hasChannel && (
-                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-300 shrink-0">
-                          بدون قناة ديسكورد
+                  <div className="min-w-0 flex items-start gap-2">
+                    <span
+                      className="w-2.5 h-2.5 rounded-sm mt-1 shrink-0"
+                      style={{ backgroundColor: item.colorHex }}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span
+                          className={`text-[12px] font-semibold truncate ${
+                            item.enabled ? "v-text-primary" : "v-text-muted line-through"
+                          }`}
+                        >
+                          {item.taskName}
                         </span>
-                      )}
-                    </div>
-                    <div className="text-[10.5px] text-slate-400">
-                      {t.sectionName} · {t.scheduleLabel}
+                        {item.enabled && !item.hasChannel && (
+                          <span className="text-[10px] font-medium" style={{ color: "var(--warn-text)" }}>
+                            · {t("noDiscordChannelBadge")}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10.5px] v-text-muted">
+                        {item.sectionName} · {item.scheduleLabel}
+                      </div>
                     </div>
                   </div>
                   <span
                     className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                      t.enabled ? "text-emerald-300 font-semibold" : "text-slate-500"
+                      item.enabled ? "font-semibold" : "v-text-muted"
                     }`}
+                    style={item.enabled ? { color: "var(--ok-text)" } : undefined}
                   >
-                    {t.enabled ? formatCountdownAr(t.nextDate, now) : "متوقف"}
+                    {item.enabled ? formatCountdownAr(item.nextDate, now, lang) : t("stopped")}
                   </span>
                 </button>
               ))
@@ -483,9 +493,9 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
           </div>
         </section>
 
-        <section className="lg:col-span-5 bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3">
-          <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-            مواعيد فخ الغوليون وقلب التحالف (12 ساعة)
+        <section className="lg:col-span-5 v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
+          <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+            {t("gollionHeartScheduleTitle")}
           </h3>
           <div className="space-y-2">
             {config.gollionMessages.map((gm) => {
@@ -495,18 +505,22 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                   key={gm.id}
                   type="button"
                   onClick={() => onSelectSection("gollion")}
-                  className="w-full text-right rounded-xl bg-[#0B0F17] hover:bg-[#161E31] border border-slate-800/90 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                  className="w-full text-start rounded-xl v-surface-2 hover:opacity-95 border v-border px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                 >
                   <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-slate-100 truncate">
+                    <div className="text-[12px] font-semibold v-text-primary truncate">
                       {gm.taskName}
                     </div>
-                    <div className="text-[10.5px] text-slate-400 font-mono">
-                      اليوم {gm.cycleDay} · {gm.times.map(formatTime12HourAr).join("، ")}
+                    <div className="text-[10.5px] v-text-muted font-mono">
+                      {t("dayWord")} {gm.cycleDay} ·{" "}
+                      {gm.times.map((tm) => formatTime12HourLoc(tm, lang)).join(" · ")}
                     </div>
                   </div>
-                  <span className="font-mono text-[11px] text-amber-300 tabular-nums shrink-0">
-                    {gm.enabled ? formatCountdownAr(nextDt, now) : "متوقف"}
+                  <span
+                    className="font-mono text-[11px] tabular-nums shrink-0"
+                    style={{ color: "var(--warn-text)" }}
+                  >
+                    {gm.enabled ? formatCountdownAr(nextDt, now, lang) : t("stopped")}
                   </span>
                 </button>
               );
@@ -515,20 +529,22 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             <button
               type="button"
               onClick={() => onSelectSection("heart")}
-              className="w-full text-right rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-500/30 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+              className="w-full text-start rounded-xl v-err-box px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
             >
               <div className="min-w-0">
-                <div className="text-[12px] font-semibold text-rose-200 truncate">
-                  ❤️ قرعة قلب التحالف التلقائية
+                <div className="text-[12px] font-semibold truncate">
+                  ❤️ {config.sections.heart?.name || "Alliance Heart"}
                 </div>
-                <div className="text-[10.5px] text-rose-300/80 font-mono">
-                  اليوم {config.allianceHeart.cycleDay || 1} ·{" "}
-                  {formatTime12HourAr(config.allianceHeart.drawTime || "20:50")} ·{" "}
-                  متبقي {config.allianceHeart.pool.length} اسم
+                <div className="text-[10.5px] font-mono opacity-85">
+                  {t("dayWord")} {config.allianceHeart.cycleDay || 1} ·{" "}
+                  {formatTime12HourLoc(config.allianceHeart.drawTime || "20:50", lang)} ·{" "}
+                  {config.allianceHeart.pool.length}
                 </div>
               </div>
-              <span className="font-mono text-[11px] text-rose-300 tabular-nums shrink-0">
-                {config.allianceHeart.enabled ? formatCountdownAr(heartNextDate, now) : "متوقف"}
+              <span className="font-mono text-[11px] tabular-nums shrink-0">
+                {config.allianceHeart.enabled
+                  ? formatCountdownAr(heartNextDate, now, lang)
+                  : t("stopped")}
               </span>
             </button>
           </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Palette, X } from "lucide-react";
+import { DashboardLang } from "../types";
 import { COLOR_PRESETS } from "../utils/clientHelpers";
 
 interface ColorPickerFieldProps {
@@ -9,6 +10,8 @@ interface ColorPickerFieldProps {
   onChangeHex: (hex: string) => void;
   compact?: boolean;
   autoMatchedHint?: boolean;
+  disabled?: boolean;
+  lang?: DashboardLang;
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -28,7 +31,9 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
   valueHex,
   onChangeHex,
   compact = false,
-  autoMatchedHint = false
+  autoMatchedHint = false,
+  disabled = false,
+  lang = "ar"
 }) => {
   const [wheelOpen, setWheelOpen] = useState(false);
   const [lightness, setLightness] = useState(55);
@@ -36,6 +41,13 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
   const draggingRef = useRef(false);
 
   const normalizedHex = /^#[0-9A-Fa-f]{6}$/.test(valueHex) ? valueHex.toUpperCase() : "#5865F2";
+
+  const wheelLabel = lang === "en" ? "Color Wheel" : lang === "ru" ? "Палитра" : "دائرة الألوان";
+  const matchedLabel =
+    lang === "en" ? "Matched to image" : lang === "ru" ? "В тон фото" : "متناسق مع الصورة";
+  const pickFromWheel =
+    lang === "en" ? "Pick a color" : lang === "ru" ? "Выберите цвет" : "اختر لوناً من الدائرة";
+  const lightnessLabel = lang === "en" ? "Lightness" : lang === "ru" ? "Яркость" : "السطوع (الإضاءة)";
 
   useEffect(() => {
     if (!wheelOpen || !canvasRef.current) return;
@@ -72,7 +84,7 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
 
   const pickColorAtClientPos = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || disabled) return;
     const rect = canvas.getBoundingClientRect();
     const radius = rect.width / 2;
     const dx = clientX - rect.left - radius;
@@ -86,28 +98,26 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
   return (
     <div className="space-y-1.5 relative">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <label htmlFor={id} className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
-          <Palette className="w-3.5 h-3.5 text-slate-400" />
+        <label htmlFor={id} className="text-[11px] font-medium v-text-secondary flex items-center gap-1.5">
+          <Palette className="w-3.5 h-3.5 v-text-muted" />
           <span>{label}</span>
           {autoMatchedHint && (
-            <span className="text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 rounded px-1.5 py-0.5">
-              متناسق مع الصورة
-            </span>
+            <span className="text-[10px] v-ok-box rounded px-1.5 py-0.5">{matchedLabel}</span>
           )}
         </label>
-        <span className="text-[11px] font-mono text-slate-400 tabular-nums" dir="ltr">
+        <span className="text-[11px] font-mono v-text-muted tabular-nums" dir="ltr">
           {normalizedHex}
         </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {/* Interactive Color Wheel Trigger */}
         <button
           type="button"
+          disabled={disabled}
           onClick={() => setWheelOpen((v) => !v)}
           aria-expanded={wheelOpen}
-          title="فتح دائرة الألوان"
-          className="h-7 px-2 rounded-lg bg-[#0B0F17] hover:bg-slate-800 border border-slate-700 text-[10.5px] text-slate-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+          title={wheelLabel}
+          className="h-7 px-2 rounded-lg v-ghost-btn disabled:opacity-50 text-[10.5px] flex items-center gap-1.5 cursor-pointer shrink-0"
         >
           <span
             className="w-4 h-4 rounded-full border border-white/40 shrink-0"
@@ -116,44 +126,45 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
                 "conic-gradient(from 0deg, #ef4444, #eab308, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)"
             }}
           />
-          <span>دائرة الألوان</span>
+          <span>{wheelLabel}</span>
         </button>
 
-        {/* Native quick swatch fallback */}
         <input
           id={id}
           type="color"
+          disabled={disabled}
           aria-label={label}
           value={normalizedHex}
           onChange={(e) => onChangeHex(e.target.value.toUpperCase())}
-          className="w-7 h-7 rounded-lg bg-[#0B0F17] border border-slate-700 cursor-pointer p-0.5 shrink-0"
+          className="w-7 h-7 rounded-lg v-input cursor-pointer disabled:opacity-50 p-0.5 shrink-0"
         />
 
         {(compact ? COLOR_PRESETS.slice(0, 16) : COLOR_PRESETS).map((preset) => (
           <button
             key={preset}
             type="button"
-            aria-label={`اختيار اللون ${preset}`}
+            disabled={disabled}
+            aria-label={`Select color ${preset}`}
             onClick={() => onChangeHex(preset)}
-            className={`w-5 h-5 rounded-md border transition-transform cursor-pointer ${
+            className={`w-5 h-5 rounded-md border transition-transform cursor-pointer disabled:opacity-50 ${
               normalizedHex === preset
-                ? "border-white scale-115 ring-1 ring-white/50"
-                : "border-white/20 hover:scale-105"
+                ? "border-[var(--text-primary)] scale-115 ring-1 ring-[var(--accent)]"
+                : "border-black/20 hover:scale-105"
             }`}
             style={{ backgroundColor: preset }}
           />
         ))}
       </div>
 
-      {wheelOpen && (
-        <div className="mt-2 rounded-xl bg-[#0B0F17] border border-slate-700 p-3 shadow-2xl space-y-2.5 max-w-[240px]">
+      {wheelOpen && !disabled && (
+        <div className="mt-2 rounded-xl v-surface border v-border p-3 shadow-2xl space-y-2.5 max-w-[240px]">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold text-slate-200">اختر لوناً من الدائرة</span>
+            <span className="text-[11px] font-semibold v-text-primary">{pickFromWheel}</span>
             <button
               type="button"
-              aria-label="إغلاق دائرة الألوان"
+              aria-label="Close color wheel"
               onClick={() => setWheelOpen(false)}
-              className="text-slate-400 hover:text-white cursor-pointer"
+              className="v-text-muted hover:opacity-80 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -177,13 +188,13 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
               onPointerUp={() => {
                 draggingRef.current = false;
               }}
-              className="rounded-full cursor-crosshair touch-none border border-slate-700"
+              className="rounded-full cursor-crosshair touch-none border v-border"
             />
           </div>
 
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-slate-400">
-              <span>السطوع (الإضاءة)</span>
+            <div className="flex items-center justify-between text-[10px] v-text-muted">
+              <span>{lightnessLabel}</span>
               <span>{lightness}%</span>
             </div>
             <input
@@ -192,13 +203,13 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
               max={80}
               value={lightness}
               onChange={(e) => setLightness(Number(e.target.value))}
-              className="w-full accent-indigo-500 cursor-pointer"
+              className="w-full accent-[var(--accent)] cursor-pointer"
             />
           </div>
 
           <div className="flex items-center gap-2 pt-1">
             <span
-              className="w-6 h-6 rounded-md border border-white/30 shrink-0"
+              className="w-6 h-6 rounded-md border v-border shrink-0"
               style={{ backgroundColor: normalizedHex }}
             />
             <input
@@ -209,7 +220,7 @@ export const ColorPickerField: React.FC<ColorPickerFieldProps> = ({
                 const v = e.target.value.trim();
                 if (/^#[0-9A-Fa-f]{6}$/.test(v)) onChangeHex(v.toUpperCase());
               }}
-              className="flex-1 min-w-0 h-7 bg-[#121826] border border-slate-700 rounded px-2 text-[11px] font-mono text-slate-100"
+              className="flex-1 min-w-0 h-7 v-input rounded px-2 text-[11px] font-mono"
             />
           </div>
         </div>

@@ -1,6 +1,20 @@
 import React, { useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronUp, Send, ShieldCheck, Sparkles } from "lucide-react";
-import { SectionConfig } from "../types";
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Users
+} from "lucide-react";
+import { createTranslator } from "../i18n";
+import { DashboardLang, SectionConfig } from "../types";
 import {
   colorNumberToHex,
   extractDominantHexFromImage,
@@ -12,7 +26,13 @@ import { ImageField } from "./ImageField";
 
 interface SectionCardEditorProps {
   section: SectionConfig;
-  isAdmin: boolean;
+  lang: DashboardLang;
+  isPrimaryAdmin: boolean;
+  canEdit: boolean;
+  hasGlobalTranslationKey?: boolean;
+  supervisorsNames?: string[];
+  deleteVerdict: { allowed: boolean; reason: string | null };
+  onRequestDeleteSection?: () => void;
   previewTitle?: string;
   previewText: string;
   previewColor?: number;
@@ -26,7 +46,13 @@ interface SectionCardEditorProps {
 
 export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   section,
-  isAdmin,
+  lang,
+  isPrimaryAdmin,
+  canEdit,
+  hasGlobalTranslationKey = false,
+  supervisorsNames = [],
+  deleteVerdict,
+  onRequestDeleteSection,
   previewTitle,
   previewText,
   previewColor,
@@ -37,20 +63,18 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   onTestSend,
   testingSend
 }) => {
+  const t = createTranslator(lang);
   const [collapsed, setCollapsed] = useState(false);
   const [showAdminDefaults, setShowAdminDefaults] = useState(false);
+  const [showSectionApiKey, setShowSectionApiKey] = useState(false);
   const [autoMatchedColor, setAutoMatchedColor] = useState(false);
   const hexColor = colorNumberToHex(previewColor ?? section.color);
 
-  const handleImageWithAutoColor = async (
-    field: "thumbnail" | "image",
-    nextVal: string
-  ) => {
+  const handleImageWithAutoColor = async (field: "thumbnail" | "image", nextVal: string) => {
+    if (!canEdit) return;
     const patch: Partial<SectionConfig> = { [field]: nextVal };
     const effectiveImg =
-      nextVal ||
-      (field === "thumbnail" ? section.defaultThumbnail : section.defaultImage) ||
-      "";
+      nextVal || (field === "thumbnail" ? section.defaultThumbnail : section.defaultImage) || "";
     if (effectiveImg) {
       const extracted = await extractDominantHexFromImage(effectiveImg);
       if (extracted) {
@@ -62,7 +86,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   };
 
   const handleConfirmAdminDefaults = () => {
-    if (!isAdmin) return;
+    if (!isPrimaryAdmin) return;
     onUpdateSection({
       defaultThumbnail: section.thumbnail || section.defaultThumbnail || "",
       defaultImage: section.image || section.defaultImage || "",
@@ -72,11 +96,11 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
 
   return (
     <section
-      aria-label={`تعديل بطاقة Discord لقسم ${section.name}`}
-      className="bg-[#121826] border border-slate-800 rounded-2xl p-3 sm:p-4 lg:sticky lg:top-16 lg:z-20 shadow-lg"
+      aria-label={`${t("sectionStudioTitle")} — ${section.name}`}
+      className="v-surface border v-border rounded-2xl p-3 sm:p-4 lg:sticky lg:top-16 lg:z-20 shadow-lg space-y-2.5"
     >
       {/* Top Studio Header */}
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b v-border">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className="w-3 h-3 rounded-sm shrink-0"
@@ -84,12 +108,20 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             aria-hidden="true"
           />
           <div className="min-w-0">
-            <h2 className="text-[13.5px] sm:text-[14.5px] font-bold text-slate-100 truncate">
-              بطاقة Discord (3 لغات) — {section.name}
+            <h2 className="text-[13.5px] sm:text-[14.5px] font-bold v-text-primary truncate">
+              {t("sectionStudioTitle")} — {section.name}
             </h2>
-            <p className="hidden sm:block text-[10.5px] text-slate-400 truncate">
-              الصورة الحالية تظهر في الإرسال، وعند حذفها تعود تلقائياً صورة الـ Admin الأساسية المعتمدة
-            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] v-text-muted">
+              <span className="truncate">{t("sectionStudioHint")}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                <Users className="w-3 h-3 shrink-0" />
+                <span>
+                  {t("supervisorsLabel")}{" "}
+                  {supervisorsNames.length > 0 ? supervisorsNames.join("، ") : t("noSupervisorsAssigned")}
+                </span>
+              </span>
+            </div>
           </div>
         </div>
 
@@ -98,110 +130,181 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             type="button"
             role="switch"
             aria-checked={section.enabled}
-            onClick={() => onUpdateSection({ enabled: !section.enabled })}
-            className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
-              section.enabled
-                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/25"
-                : "bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200"
+            disabled={!canEdit}
+            onClick={() => canEdit && onUpdateSection({ enabled: !section.enabled })}
+            className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+              section.enabled ? "v-ok-box" : "v-ghost-btn"
             }`}
           >
-            {section.enabled ? "القسم مفعّل" : "القسم متوقف"}
+            {section.enabled ? t("sectionEnabledToggle") : t("sectionDisabledToggle")}
           </button>
+
+          {onRequestDeleteSection && (
+            <button
+              type="button"
+              disabled={!deleteVerdict.allowed}
+              title={deleteVerdict.reason || t("deleteSection")}
+              aria-label={t("deleteSection")}
+              onClick={() => deleteVerdict.allowed && onRequestDeleteSection()}
+              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+                deleteVerdict.allowed
+                  ? "v-err-box cursor-pointer hover:opacity-90"
+                  : "v-ghost-btn opacity-45 cursor-not-allowed"
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t("deleteSection")}</span>
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-expanded={!collapsed}
-            aria-label={collapsed ? "فتح محرر البطاقة" : "طي محرر البطاقة"}
-            className="min-h-[34px] min-w-[34px] px-2 rounded-lg bg-[#0B0F17] border border-slate-700/80 text-slate-300 hover:text-white flex items-center gap-1 text-[11px] cursor-pointer"
+            aria-label={collapsed ? t("show") : t("collapse")}
+            className="min-h-[34px] min-w-[34px] px-2 rounded-lg v-ghost-btn flex items-center gap-1 text-[11px] cursor-pointer"
           >
             {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-            <span className="hidden sm:inline">{collapsed ? "إظهار" : "طي"}</span>
+            <span className="hidden sm:inline">{collapsed ? t("show") : t("collapse")}</span>
           </button>
         </div>
       </div>
 
+      {!canEdit && (
+        <div className="rounded-xl v-warn-box px-3 py-2 flex items-center gap-2 text-[11.5px]">
+          <Lock className="w-4 h-4 shrink-0" />
+          <span>{t("readOnlySectionBanner")}</span>
+        </div>
+      )}
+
       {!collapsed && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 pt-3 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 pt-1 items-start">
           {/* Controls Column */}
           <div className="lg:col-span-6 space-y-2.5">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label
                   htmlFor={`sec-name-${section.id}`}
-                  className="block text-[11px] font-medium text-slate-300 mb-1"
+                  className="block text-[11px] font-medium v-text-secondary mb-1"
                 >
-                  اسم القسم في القائمة
+                  {t("sectionListNameLabel")}
                 </label>
                 <input
                   id={`sec-name-${section.id}`}
                   type="text"
+                  disabled={!canEdit}
                   value={section.name}
                   onChange={(e) => onUpdateSection({ name: e.target.value })}
-                  className="w-full min-h-[36px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 py-1 text-[12px] disabled:opacity-60"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor={`sec-title-${section.id}`}
-                  className="block text-[11px] font-medium text-slate-300 mb-1"
+                  className="block text-[11px] font-medium v-text-secondary mb-1"
                 >
-                  عنوان بطاقة Discord (Title)
+                  {t("sectionDiscordTitleLabel")}
                 </label>
                 <input
                   id={`sec-title-${section.id}`}
                   type="text"
+                  disabled={!canEdit}
                   value={section.title}
                   onChange={(e) => onUpdateSection({ title: e.target.value })}
-                  className="w-full min-h-[36px] bg-[#0B0F17] border border-slate-700/80 rounded-lg px-2.5 py-1 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 py-1 text-[12px] disabled:opacity-60"
                 />
               </div>
             </div>
 
-            {/* Expanded Color Picker + Color Wheel */}
             <ColorPickerField
               id={`sec-color-${section.id}`}
-              label="لون البطاقة والتمييز البصري"
+              label={t("cardAccentColorLabel")}
               valueHex={colorNumberToHex(section.color)}
               autoMatchedHint={autoMatchedColor}
+              disabled={!canEdit}
+              lang={lang}
               onChangeHex={(hex) => {
                 setAutoMatchedColor(false);
                 onUpdateSection({ color: hexToColorNumber(hex) });
               }}
             />
 
-            {/* Active / Member-Editable Card Images */}
             <div className="grid grid-cols-1 gap-2.5 pt-0.5">
               <ImageField
                 id={`sec-thumb-${section.id}`}
-                label="الصورة المربعة (Thumbnail)"
-                hint="تُعمم على القسم وتنسّق اللون"
+                label={t("thumbLabel")}
+                hint={t("thumbHint")}
                 value={section.thumbnail || ""}
                 fallbackDefaultValue={section.defaultThumbnail || ""}
                 onChange={(val) => handleImageWithAutoColor("thumbnail", val)}
                 previewShape="square"
+                readOnly={!canEdit}
+                lang={lang}
               />
               <ImageField
                 id={`sec-img-${section.id}`}
-                label="الصورة السفلية (Image)"
-                hint="تُعمم على القسم وتنسّق اللون"
+                label={t("wideImgLabel")}
+                hint={t("wideImgHint")}
                 value={section.image || ""}
                 fallbackDefaultValue={section.defaultImage || ""}
                 onChange={(val) => handleImageWithAutoColor("image", val)}
                 previewShape="wide"
+                readOnly={!canEdit}
+                lang={lang}
               />
             </div>
 
-            {/* Admin-Only Confirmed Default Base Images Controls */}
-            {isAdmin ? (
-              <div className="rounded-xl bg-[#0B0F17] border border-amber-500/25 p-2.5 space-y-2">
+            {/* Per-Section Supervisor Translation API Key (falls back to Admin's global key) */}
+            {canEdit && (
+              <div className="rounded-xl v-surface-2 border v-border p-2.5 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
+                  <label
+                    htmlFor={`sec-api-key-${section.id}`}
+                    className="text-[11px] font-semibold v-text-primary flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" style={{ color: "var(--accent-text)" }} />
+                    <span>{t("sectionApiKeyTitle")}</span>
+                  </label>
+                  <span className="text-[10px] v-text-muted">
+                    {section.translationApiKey?.trim()
+                      ? t("sectionApiKeyHintActive")
+                      : hasGlobalTranslationKey
+                      ? t("sectionApiKeyHintFallback")
+                      : ""}
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    id={`sec-api-key-${section.id}`}
+                    type={showSectionApiKey ? "text" : "password"}
+                    dir="ltr"
+                    value={section.translationApiKey || ""}
+                    onChange={(e) => onUpdateSection({ translationApiKey: e.target.value.trim() })}
+                    placeholder={t("sectionApiKeyPlaceholder")}
+                    className="w-full min-h-[34px] v-input rounded-lg pl-8 pr-2.5 py-1 text-[11.5px] font-mono"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showSectionApiKey ? t("hide") : t("show")}
+                    onClick={() => setShowSectionApiKey((s) => !s)}
+                    className="absolute left-2 top-1/2 -translate-y-1/2 v-text-muted hover:opacity-80 cursor-pointer"
+                  >
+                    {showSectionApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Primary Admin Confirmed Default Images Controls */}
+            {isPrimaryAdmin ? (
+              <div className="rounded-xl v-surface-2 border v-border p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: "var(--warn-text)" }}>
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>صور الـ Admin الأساسية المعتمدة</span>
+                    <span>{t("adminDefaultsTitle")}</span>
                     {section.defaultImagesConfirmed && (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
                     )}
                   </div>
 
@@ -209,73 +312,79 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                     <button
                       type="button"
                       onClick={handleConfirmAdminDefaults}
-                      className="min-h-[28px] px-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-[10.5px] font-semibold cursor-pointer"
+                      className="min-h-[28px] px-2.5 rounded-lg v-warn-box text-[10.5px] font-semibold cursor-pointer"
                     >
-                      تأكيد الصور الحالية كأساسية
+                      {t("confirmAdminDefaults")}
                     </button>
                     <button
                       type="button"
                       onClick={() => setShowAdminDefaults((v) => !v)}
-                      className="min-h-[28px] px-2 rounded-lg bg-slate-800 text-slate-300 text-[10.5px] cursor-pointer"
+                      className="min-h-[28px] px-2 rounded-lg v-ghost-btn text-[10.5px] cursor-pointer"
                     >
-                      {showAdminDefaults ? "إخفاء" : "تعديل الأساسي"}
+                      {showAdminDefaults ? t("hide") : t("editDefaults")}
                     </button>
                   </div>
                 </div>
 
                 {showAdminDefaults && (
-                  <div className="grid grid-cols-1 gap-2 pt-1 border-t border-slate-800">
+                  <div className="grid grid-cols-1 gap-2 pt-1 border-t v-border">
                     <ImageField
                       id={`sec-def-thumb-${section.id}`}
-                      label="Thumbnail الأساسية (Admin فقط)"
-                      hint="تعود عند حذف العضو للصورة"
+                      label="Default Thumbnail (Admin)"
+                      hint="Fallback"
                       value={section.defaultThumbnail || ""}
                       onChange={(val) =>
-                        onUpdateSection({ defaultThumbnail: val, defaultImagesConfirmed: Boolean(val || section.defaultImage) })
+                        onUpdateSection({
+                          defaultThumbnail: val,
+                          defaultImagesConfirmed: Boolean(val || section.defaultImage)
+                        })
                       }
                       previewShape="square"
+                      lang={lang}
                     />
                     <ImageField
                       id={`sec-def-img-${section.id}`}
-                      label="Image الأساسية (Admin فقط)"
-                      hint="تعود عند حذف العضو للصورة"
+                      label="Default Banner (Admin)"
+                      hint="Fallback"
                       value={section.defaultImage || ""}
                       onChange={(val) =>
-                        onUpdateSection({ defaultImage: val, defaultImagesConfirmed: Boolean(section.defaultThumbnail || val) })
+                        onUpdateSection({
+                          defaultImage: val,
+                          defaultImagesConfirmed: Boolean(section.defaultThumbnail || val)
+                        })
                       }
                       previewShape="wide"
+                      lang={lang}
                     />
                   </div>
                 )}
               </div>
             ) : (
               (section.defaultThumbnail || section.defaultImage) && (
-                <div className="rounded-xl bg-[#0B0F17] border border-slate-800 px-3 py-2 flex items-center gap-2 text-[10.5px] text-amber-300/90">
+                <div className="rounded-xl v-surface-2 border v-border px-3 py-2 flex items-center gap-2 text-[10.5px]" style={{ color: "var(--warn-text)" }}>
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    توجد صورة أساسية معتمدة من الـ Admin لهذا القسم؛ إذا حذفت صورتك المخصصة ستعود تلقائياً.
-                  </span>
+                  <span>{t("adminDefaultsNote")}</span>
                 </div>
               )
             )}
           </div>
 
-          {/* Live Preview Column */}
+          {/* Live Preview Column (Authentic Discord Dark Embed Surface) */}
           <div className="lg:col-span-6 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] font-semibold text-slate-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
-                <span>معاينة حية (عربي ← إنجليزي ← روسي)</span>
+              <span className="text-[11.5px] font-semibold v-text-secondary flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" style={{ color: "var(--accent-text)" }} />
+                <span>{t("livePreviewTitle")}</span>
               </span>
 
               <button
                 type="button"
                 onClick={onTestSend}
-                disabled={testingSend}
-                className="min-h-[34px] px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                disabled={testingSend || !canEdit}
+                className="min-h-[34px] px-3 rounded-lg v-accent-btn disabled:opacity-50 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>{testingSend ? "جارٍ الإرسال..." : "اختبار إرسال لـ Discord"}</span>
+                <span>{testingSend ? t("sending") : t("testSendDiscord")}</span>
               </button>
             </div>
 
@@ -285,7 +394,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               color={previewColor ?? section.color}
               thumbnail={previewThumbnail || section.thumbnail || section.defaultThumbnail}
               image={previewImage || section.image || section.defaultImage}
-              footerText={previewFooter || "إدارة تنبيهات Valhalla"}
+              footerText={previewFooter || t("appName")}
             />
           </div>
         </div>
