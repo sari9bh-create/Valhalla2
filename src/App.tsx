@@ -447,6 +447,31 @@ export default function App() {
     }
   };
 
+  const updateConfigAndSave = async (
+    updater: (prev: AppConfig) => AppConfig,
+    successMessage = "تم حفظ التغييرات في قاعدة البيانات بنجاح."
+  ): Promise<boolean> => {
+    const base = configRef.current;
+    if (!base) return false;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    while (activeSavePromiseRef.current) {
+      await activeSavePromiseRef.current;
+    }
+    const latestBase = configRef.current || base;
+    const next = updater(latestBase);
+    mutationVersionRef.current += 1;
+    configRef.current = next;
+    setConfig(next);
+    return persistConfig(next, {
+      silentSuccess: false,
+      successMessage,
+      preserveDirtyMessages: true
+    });
+  };
+
   const handleSaveMessage = async (msgId: string) => {
     const cur = configRef.current;
     if (!cur) return;
@@ -542,18 +567,22 @@ export default function App() {
     title: string;
     text: string;
     sourceLang?: "ar" | "en" | "ru";
+    silent?: boolean;
   }): Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null> => {
     if (!token) return null;
     try {
+      const { silent, ...bodyPayload } = payload;
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
         headers: authHeaders(),
-        body: JSON.stringify({ action: "translate", ...payload })
+        body: JSON.stringify({ action: "translate", ...bodyPayload })
       });
       const data = await res.json();
       if (!res.ok || !data.ok || !data.translations) {
-        showToast("error", data.error || "تعذر ترجمة الرسالة تلقائياً.");
+        if (!silent) {
+          showToast("error", data.error || "تعذر ترجمة الرسالة تلقائياً.");
+        }
         return null;
       }
       return {
@@ -561,7 +590,9 @@ export default function App() {
         translations: data.translations
       };
     } catch {
-      showToast("error", "تعذر الاتصال بخدمة الترجمة التلقائية.");
+      if (!payload.silent) {
+        showToast("error", "تعذر الاتصال بخدمة الترجمة التلقائية.");
+      }
       return null;
     }
   };
@@ -1196,6 +1227,7 @@ export default function App() {
                   onSaveMessage={handleSaveMessage}
                   onUpdateSection={handleUpdateSection}
                   onUpdateConfig={updateConfigLocal}
+                  onCreateAndSave={updateConfigAndSave}
                   onTranslate={handleTranslate}
                   onTestSend={handleTestSend}
                   testingSendId={testingSendId}
