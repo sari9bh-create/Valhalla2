@@ -1,12 +1,25 @@
 export type UserRole = "admin" | "member";
+export type DashboardLang = "ar" | "en" | "ru";
+export type DashboardTheme = "dark" | "light" | "feminine";
+
+export interface UserPermissions {
+  fullAccess: boolean;
+  canInviteUsers: boolean;
+  canManageSupervisors: boolean;
+}
 
 export interface UserPublic {
   id: string;
   role: UserRole;
   name: string;
+  title?: string;
   username: string;
   email: string;
+  avatar?: string;
+  assignedSections?: string[];
+  permissions?: UserPermissions;
   enabled: boolean;
+  invitedBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
 }
@@ -33,6 +46,9 @@ export interface SectionConfig {
   defaultThumbnail?: string;
   defaultImage?: string;
   defaultImagesConfirmed?: boolean;
+  createdBy?: string;
+  translationApiKey?: string;
+  hasTranslationApiKey?: boolean;
 }
 
 export interface ChannelConfig {
@@ -104,6 +120,8 @@ export interface WeeklyMessage extends BaseScheduledMessage {
 
 export interface AppConfig {
   siteName?: string;
+  siteTranslationApiKey?: string;
+  hasGlobalTranslationKey?: boolean;
   currentUser?: UserPublic | null;
   users?: UserPublic[];
   auth: {

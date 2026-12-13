@@ -2,21 +2,143 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
-  :root {
-    --font-display: 'Cairo', 'IBM Plex Sans Arabic', system-ui, sans-serif;
-    --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  /* Default Theme: "أسود فخم" (Luxury Obsidian & Brushed Gold) */
+  :root,
+  html[data-theme="dark"] {
+    --font-display: 'Cairo', 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'IBM Plex Sans Arabic', 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+    --bg-canvas: #090B10;
+    --bg-surface: #111622;
+    --bg-surface-2: #171D2D;
+    --bg-surface-hover: #1E263B;
+    --bg-header: rgba(9, 11, 16, 0.90);
+
+    --border-subtle: #232C40;
+    --border-strong: #323E59;
+
+    --text-primary: #F5F2EB;
+    --text-secondary: #CBD2DF;
+    --text-muted: #8A95A8;
+
+    --accent: #D4A853;
+    --accent-hover: #E3BC6E;
+    --accent-contrast: #0A0C10;
+    --accent-soft: rgba(212, 168, 83, 0.14);
+    --accent-border: rgba(212, 168, 83, 0.38);
+    --accent-text: #F0CB7C;
+
+    --ok-bg: rgba(16, 185, 129, 0.13);
+    --ok-border: rgba(16, 185, 129, 0.34);
+    --ok-text: #6EE7B7;
+
+    --warn-bg: rgba(245, 158, 11, 0.13);
+    --warn-border: rgba(245, 158, 11, 0.36);
+    --warn-text: #FCD34D;
+
+    --err-bg: rgba(244, 63, 94, 0.13);
+    --err-border: rgba(244, 63, 94, 0.36);
+    --err-text: #FDA4AF;
+
+    --toast-ok-bg: #0D231B;
+    --toast-err-bg: #271016;
+    --scroll-thumb: #2D384F;
+    --scroll-thumb-hover: #41506E;
+  }
+
+  /* Theme 2: "أبيض شبابي" (Fresh Crisp White & Royal Cobalt) */
+  html[data-theme="light"] {
+    --bg-canvas: #F4F7FB;
+    --bg-surface: #FFFFFF;
+    --bg-surface-2: #EDF2FA;
+    --bg-surface-hover: #E1E9F6;
+    --bg-header: rgba(255, 255, 255, 0.92);
+
+    --border-subtle: #DCE4F0;
+    --border-strong: #C2CEE0;
+
+    --text-primary: #0F172A;
+    --text-secondary: #334155;
+    --text-muted: #64748B;
+
+    --accent: #2563EB;
+    --accent-hover: #1D4ED8;
+    --accent-contrast: #FFFFFF;
+    --accent-soft: rgba(37, 99, 235, 0.10);
+    --accent-border: rgba(37, 99, 235, 0.28);
+    --accent-text: #1D4ED8;
+
+    --ok-bg: #ECFDF5;
+    --ok-border: #A7F3D0;
+    --ok-text: #047857;
+
+    --warn-bg: #FFFBEB;
+    --warn-border: #FDE68A;
+    --warn-text: #B45309;
+
+    --err-bg: #FFF1F2;
+    --err-border: #FECDD3;
+    --err-text: #BE123C;
+
+    --toast-ok-bg: #ECFDF5;
+    --toast-err-bg: #FFF1F2;
+    --scroll-thumb: #CBD5E1;
+    --scroll-thumb-hover: #94A3B8;
+  }
+
+  /* Theme 3: "مود بناتي" (Blush Rose & Velvet Berry) */
+  html[data-theme="feminine"] {
+    --bg-canvas: #FFF5F8;
+    --bg-surface: #FFFFFF;
+    --bg-surface-2: #FCEBF2;
+    --bg-surface-hover: #F9DBE7;
+    --bg-header: rgba(255, 245, 248, 0.92);
+
+    --border-subtle: #F3CEDE;
+    --border-strong: #E6B1C8;
+
+    --text-primary: #3B1227;
+    --text-secondary: #682849;
+    --text-muted: #985676;
+
+    --accent: #DB2777;
+    --accent-hover: #BE185D;
+    --accent-contrast: #FFFFFF;
+    --accent-soft: rgba(219, 39, 119, 0.10);
+    --accent-border: rgba(219, 39, 119, 0.30);
+    --accent-text: #BE185D;
+
+    --ok-bg: #ECFDF5;
+    --ok-border: #A7F3D0;
+    --ok-text: #047857;
+
+    --warn-bg: #FFF7ED;
+    --warn-border: #FED7AA;
+    --warn-text: #C2410C;
+
+    --err-bg: #FFF1F2;
+    --err-border: #FECDD3;
+    --err-text: #BE123C;
+
+    --toast-ok-bg: #ECFDF5;
+    --toast-err-bg: #FFF1F2;
+    --scroll-thumb: #F0B6CE;
+    --scroll-thumb-hover: #DB2777;
   }
 
   html {
     font-family: var(--font-sans);
-    background-color: #0B0F17;
-    color: #F1F5F9;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     overflow-x: hidden;
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   body {
     overflow-x: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     font-feature-settings: "tnum" on;
   }
 
@@ -29,18 +151,97 @@
   }
 }
 
-/* Subtle dark scrollbar */
+/* Semantic Theme Utility Classes (Zero !important hacks, clean 60-30-10 token surfaces) */
+.v-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+}
+.v-surface {
+  background-color: var(--bg-surface);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.v-surface-2 {
+  background-color: var(--bg-surface-2);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.v-header {
+  background-color: var(--bg-header);
+  border-color: var(--border-subtle);
+}
+.v-input {
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+.v-input::placeholder {
+  color: var(--text-muted);
+}
+.v-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.v-border {
+  border-color: var(--border-subtle);
+}
+.v-text-primary {
+  color: var(--text-primary);
+}
+.v-text-secondary {
+  color: var(--text-secondary);
+}
+.v-text-muted {
+  color: var(--text-muted);
+}
+.v-accent-btn {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+.v-accent-btn:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+.v-accent-soft {
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+}
+.v-ghost-btn {
+  background-color: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.v-ghost-btn:hover:not(:disabled) {
+  background-color: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+.v-ok-box {
+  background-color: var(--ok-bg);
+  border: 1px solid var(--ok-border);
+  color: var(--ok-text);
+}
+.v-warn-box {
+  background-color: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+.v-err-box {
+  background-color: var(--err-bg);
+  border: 1px solid var(--err-border);
+  color: var(--err-text);
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #0B0F17;
+  background: var(--bg-canvas);
 }
 ::-webkit-scrollbar-thumb {
-  background: #273248;
+  background: var(--scroll-thumb);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3B4B6B;
+  background: var(--scroll-thumb-hover);
 }

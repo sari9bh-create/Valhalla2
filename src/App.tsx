@@ -6,12 +6,14 @@ import {
   CheckCircle2,
   Hash,
   Layers,
+  Lock,
   LogOut,
   Plus,
   RefreshCw,
   Save,
   Settings,
   Shield,
+  Trash2,
   User,
   X
 } from "lucide-react";
@@ -22,25 +24,37 @@ import { DiscordChannelsView } from "./components/DiscordChannelsView";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessagesSectionView, UpdateConfigOptions } from "./components/MessagesSectionView";
 import { ScheduleOverviewView } from "./components/ScheduleOverviewView";
+import { ThemeLangSwitcher } from "./components/ThemeLangSwitcher";
+import { DAY_SHORT_BY_LANG, createTranslator, translateUi } from "./i18n";
 import {
   AllianceHeartConfig,
   AppConfig,
   ChannelConfig,
   CronPingStatus,
   CronResponse,
+  DashboardLang,
+  DashboardTheme,
   GollionMessage,
   SectionConfig,
   TrilingualTranslations,
+  UserPermissions,
   WeeklyMessage
 } from "./types";
 import {
   COLOR_PRESETS,
-  DAY_SHORT_AR,
   colorNumberToHex,
   formatTime12HourCompact,
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "./utils/clientHelpers";
+import {
+  ALLIANCE_LOGO_PATH,
+  canCreateSectionClient,
+  canDeleteSectionClient,
+  canManageSectionClient,
+  getMemberPrivilegeMetaClient,
+  isPrimaryAdminClient
+} from "./utils/permissions";
 
 type MainTab = "sections" | "discord" | "overview" | "account";
 
@@ -61,47 +75,101 @@ interface UnsavedMessageSummary {
   changes: string[];
 }
 
+function getInitialLang(): DashboardLang {
+  try {
+    const saved = localStorage.getItem("valhalla_lang");
+    if (saved === "ar" || saved === "en" || saved === "ru") return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return "ar";
+}
+
+function getInitialTheme(): DashboardTheme {
+  try {
+    const saved = localStorage.getItem("valhalla_theme");
+    if (saved === "dark" || saved === "light" || saved === "feminine") return saved;
+  } catch {
+    // ignore storage restrictions
+  }
+  return "dark";
+}
+
 function describeMessageDiff(
   orig: (WeeklyMessage | GollionMessage) | undefined,
-  curr: WeeklyMessage | GollionMessage
+  curr: WeeklyMessage | GollionMessage,
+  lang: DashboardLang
 ): string[] {
-  if (!orig) return ["تعديل بيانات الرسالة"];
+  if (!orig) return [translateUi(lang, "edit")];
   const changes: string[] = [];
   if (orig.taskName !== curr.taskName) {
-    changes.push(`العنوان: «${curr.taskName}»`);
+    changes.push(`${curr.taskName}`);
   }
   if (orig.text !== curr.text) {
-    changes.push("تعديل نص الرسالة");
+    changes.push(translateUi(lang, "msgBodyLabel"));
   } else if (JSON.stringify(orig.translations) !== JSON.stringify(curr.translations)) {
-    changes.push("تعديل الترجمات");
+    changes.push(translateUi(lang, "savedVersionsTitle"));
   }
   if (JSON.stringify(orig.times) !== JSON.stringify(curr.times)) {
-    changes.push(`وقت الإرسال: ${(curr.times || []).map(formatTime12HourCompact).join("، ")}`);
+    changes.push(
+      `${translateUi(lang, "msgTimeLabel")} ${(curr.times || [])
+        .map((tm) => formatTime12HourCompact(tm, lang))
+        .join(", ")}`
+    );
   }
   if ("days" in orig && "days" in curr) {
     if (JSON.stringify(orig.days) !== JSON.stringify(curr.days)) {
-      changes.push(`الأيام: ${curr.days.map((d) => DAY_SHORT_AR[d]).join("، ")}`);
+      changes.push(
+        `${translateUi(lang, "sendDaysLabel")}: ${curr.days
+          .map((d) => DAY_SHORT_BY_LANG[lang]?.[d] || "")
+          .join(", ")}`
+      );
     }
   }
   if ("cycleDay" in orig && "cycleDay" in curr && orig.cycleDay !== curr.cycleDay) {
-    changes.push(`يوم الدورة: اليوم ${curr.cycleDay}`);
+    changes.push(`${translateUi(lang, "cycleDay48Label")}: ${curr.cycleDay}`);
   }
   if ((orig.color ?? null) !== (curr.color ?? null)) {
-    changes.push(`لون البطاقة: ${colorNumberToHex(curr.color)}`);
+    changes.push(`${translateUi(lang, "cardColorLabel")}: ${colorNumberToHex(curr.color)}`);
   }
   if (orig.thumbnail !== curr.thumbnail || orig.image !== curr.image) {
-    changes.push("تغيير صورة البطاقة");
+    changes.push(translateUi(lang, "thumbLabel"));
   }
   if (orig.channel !== curr.channel) {
-    changes.push("تغيير القسم المخصص");
+    changes.push(translateUi(lang, "targetSectionLabel"));
   }
   if (changes.length === 0) {
-    changes.push("تعديل إعدادات الرسالة");
+    changes.push(translateUi(lang, "edit"));
   }
   return changes;
 }
 
 export default function App() {
+  const [lang, setLang] = useState<DashboardLang>(getInitialLang);
+  const [theme, setTheme] = useState<DashboardTheme>(getInitialTheme);
+  const t = useMemo(() => createTranslator(lang), [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("valhalla_lang", lang);
+    } catch {
+      // ignore
+    }
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    document.title = translateUi(lang, "appName");
+  }, [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("valhalla_theme", theme);
+    } catch {
+      // ignore
+    }
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+
   const [token, setToken] = useState<string | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [savedConfig, setSavedConfig] = useState<AppConfig | null>(null);
@@ -156,6 +224,11 @@ export default function App() {
   const [newSecName, setNewSecName] = useState("");
   const [newSecTitle, setNewSecTitle] = useState("");
   const [newSecColor, setNewSecColor] = useState(COLOR_PRESETS[0]);
+  const [creatingSection, setCreatingSection] = useState(false);
+
+  // Delete Section Confirmation Modal
+  const [deleteSectionTarget, setDeleteSectionTarget] = useState<SectionConfig | null>(null);
+  const [deletingSection, setDeletingSection] = useState(false);
 
   const showToast = (type: "success" | "error", message: string) => {
     setToast({ type, message });
@@ -164,7 +237,6 @@ export default function App() {
     }, type === "error" ? 7500 : 4500);
   };
 
-  // Warn browser on page reload/close if there are unsaved message edits
   useEffect(() => {
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (dirtyIdsRef.current.size > 0) {
@@ -176,7 +248,6 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, []);
 
-  // Restore saved HttpOnly cookie session ("حفظ بياناتي") on startup
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -284,7 +355,9 @@ export default function App() {
 
     if (isSavingRef.current) {
       queuedSaveRef.current = {
-        silentSuccess: queuedSaveRef.current ? queuedSaveRef.current.silentSuccess && silentSuccess : silentSuccess,
+        silentSuccess: queuedSaveRef.current
+          ? queuedSaveRef.current.silentSuccess && silentSuccess
+          : silentSuccess,
         successMessage,
         preserveDirtyMessages:
           queuedSaveRef.current !== null
@@ -300,75 +373,73 @@ export default function App() {
 
     const runSave = async (): Promise<boolean> => {
       try {
-      let payloadToSave = targetConfig;
-      const currentDirtyIds = dirtyIdsRef.current;
-      const baseSaved = savedConfigRef.current;
+        let payloadToSave = targetConfig;
+        const currentDirtyIds = dirtyIdsRef.current;
+        const baseSaved = savedConfigRef.current;
 
-      // If auto-saving a non-message setting while some messages have unconfirmed edits,
-      // keep those unconfirmed message edits local until user clicks Save or confirms!
-      if (preserveDirtyMessages && currentDirtyIds.size > 0 && baseSaved) {
-        const savedWeeklyById = new Map(baseSaved.weeklyMessages.map((m) => [m.id, m]));
-        const savedGollionById = new Map(baseSaved.gollionMessages.map((m) => [m.id, m]));
-        payloadToSave = {
-          ...targetConfig,
-          weeklyMessages: targetConfig.weeklyMessages.map((m) =>
-            currentDirtyIds.has(m.id) ? savedWeeklyById.get(m.id) || m : m
-          ),
-          gollionMessages: targetConfig.gollionMessages.map((m) =>
-            currentDirtyIds.has(m.id) ? savedGollionById.get(m.id) || m : m
-          )
-        };
-      }
-
-      const res = await fetch("/api/config", {
-        method: "POST",
-        credentials: "include",
-        headers: authHeaders(),
-        body: JSON.stringify({ action: "save_config", config: payloadToSave })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر حفظ الإعدادات.");
-        return false;
-      }
-
-      setSavedConfig(data.config);
-      setStorageMode(data.storageMode || storageMode);
-
-      const hasNewerLocalEdits = mutationVersionRef.current !== capturedVersion;
-
-      if (!hasNewerLocalEdits) {
-        if (preserveDirtyMessages && currentDirtyIds.size > 0) {
-          const curLocal = configRef.current;
-          if (curLocal) {
-            const localWeeklyById = new Map(curLocal.weeklyMessages.map((m) => [m.id, m]));
-            const localGollionById = new Map(curLocal.gollionMessages.map((m) => [m.id, m]));
-            const nextMerged = {
-              ...data.config,
-              weeklyMessages: (data.config.weeklyMessages as WeeklyMessage[]).map((m) =>
-                currentDirtyIds.has(m.id) ? localWeeklyById.get(m.id) || m : m
-              ),
-              gollionMessages: (data.config.gollionMessages as GollionMessage[]).map((m) =>
-                currentDirtyIds.has(m.id) ? localGollionById.get(m.id) || m : m
-              )
-            };
-            configRef.current = nextMerged;
-            setConfig(nextMerged);
-          }
-        } else {
-          configRef.current = data.config;
-          setConfig(data.config);
-          setDirtyMessageIds(new Set());
+        if (preserveDirtyMessages && currentDirtyIds.size > 0 && baseSaved) {
+          const savedWeeklyById = new Map(baseSaved.weeklyMessages.map((m) => [m.id, m]));
+          const savedGollionById = new Map(baseSaved.gollionMessages.map((m) => [m.id, m]));
+          payloadToSave = {
+            ...targetConfig,
+            weeklyMessages: targetConfig.weeklyMessages.map((m) =>
+              currentDirtyIds.has(m.id) ? savedWeeklyById.get(m.id) || m : m
+            ),
+            gollionMessages: targetConfig.gollionMessages.map((m) =>
+              currentDirtyIds.has(m.id) ? savedGollionById.get(m.id) || m : m
+            )
+          };
         }
-      }
 
-      if (!silentSuccess) {
-        showToast("success", successMessage);
-      }
-      return true;
-    } catch {
-      showToast("error", "حدث خطأ أثناء الاتصال بقاعدة البيانات.");
-      return false;
+        const res = await fetch("/api/config", {
+          method: "POST",
+          credentials: "include",
+          headers: authHeaders(),
+          body: JSON.stringify({ action: "save_config", config: payloadToSave })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showToast("error", data.error || "تعذر حفظ الإعدادات.");
+          return false;
+        }
+
+        setSavedConfig(data.config);
+        setStorageMode(data.storageMode || storageMode);
+
+        const hasNewerLocalEdits = mutationVersionRef.current !== capturedVersion;
+
+        if (!hasNewerLocalEdits) {
+          if (preserveDirtyMessages && currentDirtyIds.size > 0) {
+            const curLocal = configRef.current;
+            if (curLocal) {
+              const localWeeklyById = new Map(curLocal.weeklyMessages.map((m) => [m.id, m]));
+              const localGollionById = new Map(curLocal.gollionMessages.map((m) => [m.id, m]));
+              const nextMerged = {
+                ...data.config,
+                weeklyMessages: (data.config.weeklyMessages as WeeklyMessage[]).map((m) =>
+                  currentDirtyIds.has(m.id) ? localWeeklyById.get(m.id) || m : m
+                ),
+                gollionMessages: (data.config.gollionMessages as GollionMessage[]).map((m) =>
+                  currentDirtyIds.has(m.id) ? localGollionById.get(m.id) || m : m
+                )
+              };
+              configRef.current = nextMerged;
+              setConfig(nextMerged);
+            }
+          } else {
+            configRef.current = data.config;
+            setConfig(data.config);
+            setDirtyMessageIds(new Set());
+          }
+        }
+
+        if (!silentSuccess) {
+          showToast("success", successMessage);
+        }
+        return true;
+      } catch {
+        showToast("error", "حدث خطأ أثناء الاتصال بقاعدة البيانات.");
+        return false;
       } finally {
         isSavingRef.current = false;
         activeSavePromiseRef.current = null;
@@ -475,7 +546,6 @@ export default function App() {
   const handleSaveMessage = async (msgId: string) => {
     const cur = configRef.current;
     if (!cur) return;
-    // Save all current edits cleanly (and specifically mark this message saved)
     const ok = await persistConfig(cur, {
       silentSuccess: false,
       successMessage: "تم حفظ تعديلات الرسالة بنجاح.",
@@ -557,15 +627,16 @@ export default function App() {
       list.push({
         id: m.id,
         taskName: m.taskName,
-        changes: describeMessageDiff(origAll.get(m.id), m)
+        changes: describeMessageDiff(origAll.get(m.id), m, lang)
       });
     }
     return list;
-  }, [config, savedConfig, dirtyMessageIds]);
+  }, [config, savedConfig, dirtyMessageIds, lang]);
 
   const handleTranslate = async (payload: {
     title: string;
     text: string;
+    sectionId?: string;
     sourceLang?: "ar" | "en" | "ru";
     silent?: boolean;
   }): Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null> => {
@@ -745,7 +816,7 @@ export default function App() {
         showToast(
           "success",
           sendToDiscord
-            ? `🎉 مبروك! تم سحب الفائز «${data.winner.name}» وإرساله إلى Discord.`
+            ? `🎉 تم سحب الفائز «${data.winner.name}» وإرساله إلى Discord.`
             : `🎉 تم سحب الفائز «${data.winner.name}» وحذفه من القائمة.`
         );
       }
@@ -795,6 +866,8 @@ export default function App() {
   const handleUpdateProfile = async (payload: {
     currentPassword: string;
     newName: string;
+    newTitle: string;
+    newAvatar: string;
     newUsername: string;
     newEmail: string;
     newPassword: string;
@@ -825,9 +898,13 @@ export default function App() {
 
   const handleCreateUser = async (payload: {
     name: string;
+    title: string;
+    avatar: string;
     username: string;
     email: string;
     password: string;
+    assignedSections?: string[];
+    permissions?: UserPermissions;
   }) => {
     if (!token) return false;
     try {
@@ -844,7 +921,7 @@ export default function App() {
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", `تم إنشاء حساب «${payload.name}» بنجاح. يمكنك نسخ بياناته وإرسالها له.`);
+      showToast("success", `تم إنشاء حساب «${payload.name}» بنجاح.`);
       return true;
     } catch {
       showToast("error", "تعذر الاتصال بالخادم أثناء إنشاء الحساب.");
@@ -855,10 +932,14 @@ export default function App() {
   const handleUpdateUser = async (payload: {
     userId: string;
     name?: string;
+    title?: string;
+    avatar?: string;
     username?: string;
     email?: string;
     enabled?: boolean;
     password?: string;
+    assignedSections?: string[];
+    permissions?: UserPermissions;
   }) => {
     if (!token) return false;
     try {
@@ -875,7 +956,7 @@ export default function App() {
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم تحديث بيانات العضو بنجاح.");
+      showToast("success", "تم تحديث صلاحيات وبيانات العضو بنجاح.");
       return true;
     } catch {
       showToast("error", "تعذر الاتصال بالخادم أثناء تحديث بيانات العضو.");
@@ -907,6 +988,16 @@ export default function App() {
     }
   };
 
+  const handleUpdateGlobalTranslationKey = async (apiKey: string) => {
+    return updateConfigAndSave(
+      (prev) => ({
+        ...prev,
+        siteTranslationApiKey: apiKey.trim()
+      }),
+      "تم حفظ مفتاح الترجمة الأساسي للموقع بنجاح."
+    );
+  };
+
   const handleResetDefaults = async () => {
     if (!token) return;
     try {
@@ -930,10 +1021,12 @@ export default function App() {
     }
   };
 
-  const handleCreateSection = (e: React.FormEvent) => {
+  const handleCreateSection = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSecName.trim() || !config) return;
+    if (!newSecName.trim() || !config || !canCreateSectionClient(config.currentUser)) return;
+    setCreatingSection(true);
     const id = `sec_${Date.now()}`;
+    const isAdminUser = isPrimaryAdminClient(config.currentUser);
     const newSec: SectionConfig = {
       id,
       name: newSecName.trim(),
@@ -944,24 +1037,67 @@ export default function App() {
       image: "",
       defaultThumbnail: "",
       defaultImage: "",
-      defaultImagesConfirmed: false
+      defaultImagesConfirmed: false,
+      createdBy: isAdminUser ? "admin" : config.currentUser?.id || "member",
+      translationApiKey: ""
     };
-    updateConfigLocal(
+    const ok = await updateConfigAndSave(
       (prev) => ({
         ...prev,
         sections: { ...prev.sections, [id]: newSec }
       }),
-      { autoSaveImmediate: true }
+      `تمت إضافة قسم «${newSec.name}» وحفظه في قاعدة البيانات.`
     );
-    setNewSecName("");
-    setNewSecTitle("");
-    setShowNewSectionModal(false);
-    setMainTab("sections");
-    setActiveSectionId(id);
-    showToast("success", `تمت إضافة قسم «${newSec.name}» وحفظه تلقائياً.`);
+    setCreatingSection(false);
+    if (ok) {
+      setNewSecName("");
+      setNewSecTitle("");
+      setShowNewSectionModal(false);
+      setMainTab("sections");
+      setActiveSectionId(id);
+    }
   };
 
-  const isAdmin = config?.currentUser?.role === "admin";
+  const handleConfirmDeleteSection = async () => {
+    if (!deleteSectionTarget || !config) return;
+    const verdict = canDeleteSectionClient(config.currentUser, deleteSectionTarget, config, lang);
+    if (!verdict.allowed) {
+      showToast("error", verdict.reason || "لا تملك صلاحية حذف هذا القسم.");
+      setDeleteSectionTarget(null);
+      return;
+    }
+
+    const delId = deleteSectionTarget.id;
+    const delName = deleteSectionTarget.name;
+    setDeletingSection(true);
+
+    const ok = await updateConfigAndSave((prev) => {
+      const nextSections = { ...prev.sections };
+      delete nextSections[delId];
+      return {
+        ...prev,
+        sections: nextSections,
+        weeklyMessages: (prev.weeklyMessages || []).filter((m) => m.channel !== delId),
+        gollionMessages: (prev.gollionMessages || []).filter((m) => m.channel !== delId),
+        channels: (prev.channels || []).filter((ch) => ch.sectionId !== delId)
+      };
+    }, `تم حذف قسم «${delName}» بنجاح.`);
+
+    setDeletingSection(false);
+    setDeleteSectionTarget(null);
+
+    if (ok && activeSectionId === delId && configRef.current) {
+      const remaining = Object.keys(configRef.current.sections || {});
+      setActiveSectionId(remaining[0] || "arcadia");
+    }
+  };
+
+  const isPrimaryAdmin = isPrimaryAdminClient(config?.currentUser);
+  const canCreateSection = canCreateSectionClient(config?.currentUser);
+  const currentPrivilege = useMemo(
+    () => getMemberPrivilegeMetaClient(config?.currentUser),
+    [config?.currentUser]
+  );
 
   const sectionsList = useMemo(
     () => (config ? Object.values(config.sections) : []),
@@ -973,12 +1109,34 @@ export default function App() {
     return config.sections[activeSectionId] || sectionsList[0] || null;
   }, [config, activeSectionId, sectionsList]);
 
+  const supervisorsBySection = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    if (!config) return map;
+    const users = config.users || [];
+    for (const sec of Object.values(config.sections || {})) {
+      map[sec.id] = users
+        .filter(
+          (u) =>
+            u.enabled !== false &&
+            u.role !== "admin" &&
+            (u.permissions?.fullAccess ||
+              (u.assignedSections || []).includes(sec.id) ||
+              sec.createdBy === u.id)
+        )
+        .map((u) => u.name);
+    }
+    return map;
+  }, [config]);
+
   if (checkingSession) {
     return (
-      <div className="min-h-screen bg-[#0B0F17] text-slate-200 flex items-center justify-center p-4">
+      <div className="min-h-screen v-canvas flex items-center justify-center p-4">
         <div className="text-center space-y-2">
-          <div className="w-8 h-8 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin mx-auto" />
-          <p className="text-[12.5px] text-slate-400">جارٍ التحقق من الجلسة المحفوظة...</p>
+          <div
+            className="w-8 h-8 rounded-full border-2 border-t-transparent animate-spin mx-auto"
+            style={{ borderColor: "var(--accent)", borderTopColor: "transparent" }}
+          />
+          <p className="text-[12.5px] v-text-muted">{t("checkingSession")}</p>
         </div>
       </div>
     );
@@ -987,6 +1145,10 @@ export default function App() {
   if (!token || !config) {
     return (
       <LoginScreen
+        lang={lang}
+        theme={theme}
+        onChangeLang={setLang}
+        onChangeTheme={setTheme}
         onLogin={handleLogin}
         error={loginError}
         loading={loginLoading}
@@ -995,49 +1157,56 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0B0F17] text-slate-100 pb-20 lg:pb-8">
-      {/* Compact Top Bar */}
-      <header className="sticky top-0 z-30 h-14 bg-[#0B0F17]/90 backdrop-blur-md border-b border-slate-800/90 px-3 sm:px-6 flex items-center justify-between gap-3">
+    <div className="min-h-screen v-canvas pb-20 lg:pb-8">
+      {/* Compact Top Bar: [Alliance Logo + Brand] — [4 Nav Tabs] — [Primary Save/AutoSaved + Refresh + Logout] */}
+      <header className="sticky top-0 z-30 h-14 v-header backdrop-blur-md border-b v-border px-3 sm:px-6 flex items-center justify-between gap-3">
         <div className="min-w-0 flex items-center gap-2.5">
-          <span className="text-[15px] sm:text-[17px] font-bold text-white whitespace-nowrap truncate">
-            إدارة تنبيهات Valhalla
+          <img
+            src={ALLIANCE_LOGO_PATH}
+            alt="VLH Logo"
+            className="w-8 h-8 rounded-lg object-cover border v-border shrink-0"
+          />
+          <span className="font-display text-[15px] sm:text-[17px] font-bold v-text-primary whitespace-nowrap shrink-0 sm:truncate">
+            <span className="sm:hidden">Valhalla</span>
+            <span className="hidden sm:inline">{t("appName")}</span>
           </span>
           {config.currentUser && (
             <span
-              className={`hidden sm:inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-md border shrink-0 ${
-                isAdmin
-                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200"
-                  : "bg-slate-800 border-slate-700 text-slate-300"
-              }`}
+              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border v-surface-2 v-border shrink-0"
+              style={{ color: currentPrivilege.colorHex }}
             >
-              {isAdmin ? <Shield className="w-3 h-3" /> : <User className="w-3 h-3" />}
+              {isPrimaryAdmin ? <Shield className="w-3 h-3" /> : <User className="w-3 h-3" />}
               <span>{config.currentUser.name || config.currentUser.username}</span>
             </span>
           )}
         </div>
 
-        <nav className="hidden lg:flex items-center gap-6 text-[13px] font-medium text-slate-300">
+        <nav className="hidden lg:flex items-center gap-6 text-[13px] font-medium">
           {(
             [
-              { id: "sections", label: "الأقسام والرسائل" },
-              { id: "discord", label: "قنوات ديسكورد" },
-              { id: "overview", label: "الجدول والمجدول" },
-              { id: "account", label: "الحساب والإعدادات" }
+              { id: "sections", label: t("tabSections") },
+              { id: "discord", label: t("tabDiscord") },
+              { id: "overview", label: t("tabOverview") },
+              { id: "account", label: t("tabAccount") }
             ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
-              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
-                mainTab === item.id
-                  ? "border-indigo-500 text-white font-semibold"
-                  : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+          ).map((item) => {
+            const active = mainTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
+                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                  active
+                    ? "v-text-primary font-bold"
+                    : "border-transparent v-text-muted hover:v-text-primary"
+                }`}
+                style={active ? { borderColor: "var(--accent)" } : undefined}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -1046,17 +1215,19 @@ export default function App() {
               type="button"
               onClick={handleSaveAllDirtyMessages}
               disabled={saving}
-              className="min-h-[36px] px-3 sm:px-4 rounded-xl text-[11.5px] sm:text-[12.5px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors"
+              className="min-h-[36px] px-3 sm:px-4 rounded-xl text-[11.5px] sm:text-[12.5px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer v-accent-btn transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
               <span>
-                {saving ? "جارٍ الحفظ..." : `حفظ تعديلات الرسائل (${dirtyMessageIds.size})`}
+                {saving
+                  ? t("saving")
+                  : `${t("saveDirtyBtn")} (${dirtyMessageIds.size})`}
               </span>
             </button>
           ) : (
-            <span className="min-h-[36px] px-3 rounded-xl text-[11.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-slate-900/90 text-emerald-300 border border-slate-800">
+            <span className="min-h-[36px] px-3 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 v-ok-box">
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>{saving ? "جارٍ الحفظ..." : "محفوظ تلقائياً"}</span>
+              <span>{saving ? t("saving") : t("autoSaved")}</span>
             </span>
           )}
 
@@ -1064,9 +1235,9 @@ export default function App() {
             type="button"
             onClick={() => guardedNavigate({ type: "refresh" })}
             disabled={refreshing}
-            aria-label="تحديث البيانات"
-            title="تحديث البيانات"
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-[#121826] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            aria-label={t("refresh")}
+            title={t("refresh")}
+            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl v-ghost-btn flex items-center justify-center cursor-pointer transition-colors"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
           </button>
@@ -1074,36 +1245,55 @@ export default function App() {
           <button
             type="button"
             onClick={() => guardedNavigate({ type: "logout" })}
-            aria-label="تسجيل الخروج"
-            title="تسجيل الخروج"
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl bg-[#121826] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-rose-300 flex items-center justify-center cursor-pointer transition-colors"
+            aria-label={t("logout")}
+            title={t("logout")}
+            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl v-ghost-btn hover:text-rose-500 flex items-center justify-center cursor-pointer transition-colors"
           >
             <LogOut className="w-4 h-4" />
           </button>
         </div>
       </header>
 
+      {/* Workspace Controls Bar: 3 Languages (AR/EN/RU) + 3 Visual Modes (Luxury Dark / Youth White / Blush Rose) */}
+      <div className="border-b v-border v-surface/60">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+          <ThemeLangSwitcher
+            lang={lang}
+            theme={theme}
+            onChangeLang={setLang}
+            onChangeTheme={setTheme}
+          />
+          {!canCreateSection && (
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold v-warn-box px-2.5 py-1 rounded-lg">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("zeroPermBadge")}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Toast Banner */}
       {toast && (
         <div
           role="status"
-          className={`fixed bottom-16 left-3 right-3 sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3.5 py-2.5 shadow-xl flex items-start gap-2 text-[12px] ${
-            toast.type === "success"
-              ? "bg-[#0F241D] border-emerald-500/40 text-emerald-200"
-              : "bg-[#261217] border-rose-500/40 text-rose-200"
-          }`}
+          className="fixed bottom-16 left-3 right-3 sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3.5 py-2.5 shadow-xl flex items-start gap-2 text-[12px]"
+          style={{
+            backgroundColor: toast.type === "success" ? "var(--toast-ok-bg)" : "var(--toast-err-bg)",
+            borderColor: toast.type === "success" ? "var(--ok-border)" : "var(--err-border)",
+            color: toast.type === "success" ? "var(--ok-text)" : "var(--err-text)"
+          }}
         >
           {toast.type === "success" ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
           ) : (
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           )}
-          <span className="flex-1 leading-snug">{toast.message}</span>
+          <span className="flex-1 leading-snug font-medium">{toast.message}</span>
           <button
             type="button"
-            aria-label="إغلاق التنبيه"
+            aria-label={t("close")}
             onClick={() => setToast(null)}
-            className="text-slate-400 hover:text-white shrink-0 cursor-pointer"
+            className="opacity-70 hover:opacity-100 shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1115,52 +1305,72 @@ export default function App() {
         {mainTab === "sections" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
             {/* Desktop Sidebar for Sections */}
-            <aside className="hidden lg:block lg:col-span-3 bg-[#121826] border border-slate-800 rounded-2xl p-3 space-y-2 sticky top-18">
-              <div className="flex items-center justify-between px-1.5 pb-1.5 border-b border-slate-800/80">
-                <span className="text-[12.5px] font-bold text-slate-200">
-                  أقسام الفعاليات ({sectionsList.length})
+            <aside className="hidden lg:block lg:col-span-3 v-surface border v-border rounded-2xl p-3 space-y-2 sticky top-18">
+              <div className="flex items-center justify-between px-1.5 pb-1.5 border-b v-border">
+                <span className="text-[12.5px] font-bold v-text-primary">
+                  {t("sectionsListTitle")} ({sectionsList.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowNewSectionModal(true)}
-                  className="text-[11px] font-semibold text-indigo-300 hover:text-indigo-200 flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>قسم جديد</span>
-                </button>
+                {canCreateSection && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewSectionModal(true)}
+                    className="text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:opacity-80"
+                    style={{ color: "var(--accent-text)" }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t("newSectionBtn")}</span>
+                  </button>
+                )}
               </div>
 
               <div className="space-y-1">
                 {sectionsList.map((sec) => {
                   const isActive = activeSection?.id === sec.id;
                   const hex = colorNumberToHex(sec.color);
+                  const canEditSec = canManageSectionClient(config.currentUser, sec, sec.id);
+                  const deleteVerdict = canDeleteSectionClient(config.currentUser, sec, config, lang);
                   return (
-                    <button
-                      key={sec.id}
-                      type="button"
-                      onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
-                      className={`w-full text-right rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer ${
-                        isActive
-                          ? "bg-indigo-600/20 border border-indigo-500/40 text-white font-semibold"
-                          : "border border-transparent text-slate-300 hover:bg-slate-800/60"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-sm shrink-0"
-                          style={{ backgroundColor: hex }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{sec.name}</span>
-                      </span>
-                      <span
-                        className={`text-[10.5px] shrink-0 ${
-                          sec.enabled ? "text-emerald-400" : "text-slate-500"
+                    <div key={sec.id} className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
+                        className={`flex-1 min-w-0 rounded-xl px-2.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer ${
+                          isActive
+                            ? "v-accent-soft font-semibold"
+                            : "border border-transparent v-text-secondary hover:bg-black/5 dark:hover:bg-white/5"
                         }`}
                       >
-                        {sec.enabled ? "مفعّل" : "متوقف"}
-                      </span>
-                    </button>
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm shrink-0"
+                            style={{ backgroundColor: hex }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{sec.name}</span>
+                          {!canEditSec && (
+                            <Lock className="w-3 h-3 v-text-muted shrink-0" aria-hidden="true" />
+                          )}
+                        </span>
+                        <span
+                          className="text-[10.5px] shrink-0 font-medium"
+                          style={{ color: sec.enabled ? "var(--ok-text)" : "var(--text-muted)" }}
+                        >
+                          {sec.enabled ? t("enabled") : t("disabled")}
+                        </span>
+                      </button>
+
+                      {deleteVerdict.allowed && (
+                        <button
+                          type="button"
+                          aria-label={`${t("deleteSection")}: ${sec.name}`}
+                          title={t("deleteSection")}
+                          onClick={() => setDeleteSectionTarget(sec)}
+                          className="min-h-[36px] min-w-[32px] rounded-lg v-err-box flex items-center justify-center cursor-pointer hover:opacity-85 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -1171,15 +1381,14 @@ export default function App() {
               {sectionsList.map((sec) => {
                 const isActive = activeSection?.id === sec.id;
                 const hex = colorNumberToHex(sec.color);
+                const canEditSec = canManageSectionClient(config.currentUser, sec, sec.id);
                 return (
                   <button
                     key={sec.id}
                     type="button"
                     onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
                     className={`min-h-[38px] px-3 rounded-xl border text-[11.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      isActive
-                        ? "bg-indigo-600 border-indigo-500 text-white font-semibold"
-                        : "bg-[#121826] border-slate-800 text-slate-300"
+                      isActive ? "v-accent-btn font-semibold" : "v-surface v-border v-text-secondary"
                     }`}
                   >
                     <span
@@ -1188,18 +1397,22 @@ export default function App() {
                       aria-hidden="true"
                     />
                     <span>{sec.name}</span>
+                    {!canEditSec && <Lock className="w-3 h-3 opacity-75 shrink-0" />}
                   </button>
                 );
               })}
 
-              <button
-                type="button"
-                onClick={() => setShowNewSectionModal(true)}
-                className="min-h-[38px] px-3 rounded-xl bg-[#121826] border border-dashed border-slate-700 text-indigo-300 text-[11.5px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>قسم جديد</span>
-              </button>
+              {canCreateSection && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewSectionModal(true)}
+                  className="min-h-[38px] px-3 rounded-xl v-surface border border-dashed v-border text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  style={{ color: "var(--accent-text)" }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t("newSectionBtn")}</span>
+                </button>
+              )}
             </div>
 
             {/* Active Section Workspace */}
@@ -1208,7 +1421,9 @@ export default function App() {
                 <AllianceHeartView
                   section={activeSection}
                   config={config}
-                  isAdmin={isAdmin}
+                  lang={lang}
+                  supervisorsNames={supervisorsBySection[activeSection.id] || []}
+                  onRequestDeleteSection={() => setDeleteSectionTarget(activeSection)}
                   onUpdateSection={handleUpdateSection}
                   onUpdateHeart={handleUpdateHeart}
                   onTranslate={handleTranslate}
@@ -1221,7 +1436,9 @@ export default function App() {
                 <MessagesSectionView
                   section={activeSection}
                   config={config}
-                  isAdmin={isAdmin}
+                  lang={lang}
+                  supervisorsNames={supervisorsBySection[activeSection.id] || []}
+                  onRequestDeleteSection={() => setDeleteSectionTarget(activeSection)}
                   dirtyMessageIds={dirtyMessageIds}
                   saving={saving}
                   onSaveMessage={handleSaveMessage}
@@ -1241,6 +1458,7 @@ export default function App() {
           <main>
             <DiscordChannelsView
               config={config}
+              lang={lang}
               onUpdateChannels={handleUpdateChannels}
               onTestChannel={handleTestChannel}
               testingChannelId={testingChannelId}
@@ -1252,6 +1470,7 @@ export default function App() {
           <main>
             <ScheduleOverviewView
               config={config}
+              lang={lang}
               storageMode={storageMode}
               onRunCron={handleRunCron}
               runningCron={runningCron}
@@ -1273,11 +1492,12 @@ export default function App() {
             <AccountSettingsView
               key={config.currentUser?.id || "anon"}
               config={config}
-              isAdmin={isAdmin}
+              lang={lang}
               onUpdateProfile={handleUpdateProfile}
               onCreateUser={handleCreateUser}
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}
+              onUpdateGlobalTranslationKey={handleUpdateGlobalTranslationKey}
               onResetDefaults={handleResetDefaults}
             />
           </main>
@@ -1286,15 +1506,15 @@ export default function App() {
 
       {/* Mobile Bottom Thumb Navigation Bar */}
       <nav
-        aria-label="التنقل الرئيسي للجوال"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0B0F17]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-4 items-center"
+        aria-label="Mobile Navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 v-header backdrop-blur-md border-t v-border grid grid-cols-4 items-center"
       >
         {(
           [
-            { id: "sections", label: "الأقسام", icon: Layers },
-            { id: "discord", label: "ديسكورد", icon: Hash },
-            { id: "overview", label: "الجدول", icon: CalendarClock },
-            { id: "account", label: "الحساب", icon: Settings }
+            { id: "sections", label: t("mobileSections"), icon: Layers },
+            { id: "discord", label: t("mobileDiscord"), icon: Hash },
+            { id: "overview", label: t("mobileOverview"), icon: CalendarClock },
+            { id: "account", label: t("mobileAccount"), icon: Settings }
           ] as const
         ).map((item) => {
           const Icon = item.icon;
@@ -1305,8 +1525,9 @@ export default function App() {
               type="button"
               onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
               className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                active ? "text-indigo-400" : "text-slate-400 hover:text-slate-200"
+                active ? "font-bold" : "v-text-muted hover:v-text-primary"
               }`}
+              style={active ? { color: "var(--accent-text)" } : undefined}
             >
               <Icon className="w-4 h-4" />
               <span className="text-[10.5px] font-medium leading-none">{item.label}</span>
@@ -1323,39 +1544,36 @@ export default function App() {
           aria-labelledby="unsaved-modal-title"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-lg bg-[#121826] border border-amber-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-lg v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl v-warn-box flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 id="unsaved-modal-title" className="text-[14.5px] font-bold text-slate-100">
-                    تأكيد التغييرات غير المحفوظة
+                  <h2 id="unsaved-modal-title" className="text-[14.5px] font-bold v-text-primary">
+                    {t("unsavedTitle")}
                   </h2>
-                  <p className="text-[11.5px] text-slate-400 mt-0.5">
-                    لديك تعديلات على الرسائل التالية لم يتم حفظها بعد. هل تريد حفظها قبل المتابعة؟
-                  </p>
+                  <p className="text-[11.5px] v-text-muted mt-0.5">{t("unsavedDesc")}</p>
                 </div>
               </div>
               <button
                 type="button"
-                aria-label="إلغاء والبقاء"
+                aria-label={t("cancel")}
                 onClick={() => setPendingNav(null)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="v-text-muted hover:v-text-primary cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="max-h-56 overflow-y-auto space-y-2 rounded-xl bg-[#0B0F17] border border-slate-800 p-3">
+            <div className="max-h-56 overflow-y-auto space-y-2 rounded-xl v-surface-2 border v-border p-3">
               {unsavedMessageSummaries.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg bg-[#121826] border border-slate-800 p-2.5 space-y-1"
-                >
-                  <div className="text-[12px] font-bold text-amber-200">{item.taskName}</div>
-                  <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-0.5">
+                <div key={item.id} className="rounded-lg v-surface border v-border p-2.5 space-y-1">
+                  <div className="text-[12px] font-bold" style={{ color: "var(--accent-text)" }}>
+                    {item.taskName}
+                  </div>
+                  <ul className="list-disc list-inside text-[11px] v-text-secondary space-y-0.5">
                     {item.changes.map((c, idx) => (
                       <li key={idx}>{c}</li>
                     ))}
@@ -1368,9 +1586,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setPendingNav(null)}
-                className="min-h-[38px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11.5px] cursor-pointer"
+                className="min-h-[38px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
               >
-                البقاء للتعديل
+                {t("stayToEdit")}
               </button>
               <button
                 type="button"
@@ -1387,9 +1605,9 @@ export default function App() {
                     await runNavAction(action);
                   }
                 }}
-                className="min-h-[38px] px-3.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[11.5px] font-semibold cursor-pointer"
+                className="min-h-[38px] px-3.5 rounded-lg v-err-box text-[11.5px] font-semibold cursor-pointer"
               >
-                عدم الحفظ (تجاهل)
+                {t("discardChanges")}
               </button>
               <button
                 type="button"
@@ -1407,7 +1625,7 @@ export default function App() {
                 className="min-h-[38px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>{saving ? "جارٍ الحفظ..." : "تأكيد وحفظ التغييرات"}</span>
+                <span>{saving ? t("saving") : t("confirmAndSave")}</span>
               </button>
             </div>
           </div>
@@ -1422,16 +1640,16 @@ export default function App() {
           aria-labelledby="new-section-title"
           className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-md bg-[#121826] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="w-full max-w-md v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h2 id="new-section-title" className="text-[14.5px] font-bold text-slate-100">
-                إضافة قسم فعاليات جديد
+              <h2 id="new-section-title" className="text-[14.5px] font-bold v-text-primary">
+                {t("addSectionModalTitle")}
               </h2>
               <button
                 type="button"
-                aria-label="إغلاق نافذة القسم الجديد"
+                aria-label={t("close")}
                 onClick={() => setShowNewSectionModal(false)}
-                className="text-slate-400 hover:text-white cursor-pointer"
+                className="v-text-muted hover:v-text-primary cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1439,8 +1657,8 @@ export default function App() {
 
             <form onSubmit={handleCreateSection} className="space-y-3">
               <div>
-                <label htmlFor="modal-sec-name" className="block text-[11.5px] text-slate-300 mb-1">
-                  اسم القسم
+                <label htmlFor="modal-sec-name" className="block text-[11.5px] v-text-secondary mb-1">
+                  {t("sectionNameLabel")}
                 </label>
                 <input
                   id="modal-sec-name"
@@ -1448,48 +1666,105 @@ export default function App() {
                   required
                   value={newSecName}
                   onChange={(e) => setNewSecName(e.target.value)}
-                  placeholder="مثال: حرب التحالفات"
-                  className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                  placeholder={t("sectionNamePlaceholder")}
+                  className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
                 />
               </div>
 
               <div>
-                <label htmlFor="modal-sec-title" className="block text-[11.5px] text-slate-300 mb-1">
-                  عنوان بطاقة Discord (اختياري)
+                <label htmlFor="modal-sec-title" className="block text-[11.5px] v-text-secondary mb-1">
+                  {t("sectionTitleLabel")}
                 </label>
                 <input
                   id="modal-sec-title"
                   type="text"
                   value={newSecTitle}
                   onChange={(e) => setNewSecTitle(e.target.value)}
-                  placeholder="مثال: ⚔️ حرب التحالفات"
-                  className="w-full min-h-[38px] bg-[#0B0F17] border border-slate-700 rounded-lg px-2.5 py-1.5 text-[12px] text-slate-100 focus:outline-none focus:border-indigo-500"
+                  placeholder={t("sectionTitlePlaceholder")}
+                  className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
                 />
               </div>
 
               <ColorPickerField
-                label="لون البطاقة"
+                label={t("cardColorLabel")}
                 valueHex={newSecColor}
                 onChangeHex={setNewSecColor}
                 compact
+                lang={lang}
               />
 
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowNewSectionModal(false)}
-                  className="min-h-[38px] px-3 rounded-lg bg-slate-800 text-slate-300 text-[11.5px] cursor-pointer"
+                  className="min-h-[38px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
                 >
-                  إلغاء
+                  {t("cancel")}
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[38px] px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] font-semibold cursor-pointer"
+                  disabled={creatingSection}
+                  className="min-h-[38px] px-4 rounded-lg v-accent-btn text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
                 >
-                  إنشاء القسم
+                  {creatingSection ? t("saving") : t("createSectionBtn")}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Section Confirmation Modal */}
+      {deleteSectionTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-section-title"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl v-err-box flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 id="delete-section-title" className="text-[14.5px] font-bold v-text-primary">
+                    {t("deleteSectionConfirmTitle")} — {deleteSectionTarget.name}
+                  </h2>
+                  <p className="text-[11.5px] v-text-muted mt-0.5">
+                    {t("deleteSectionConfirmDesc")}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label={t("close")}
+                onClick={() => setDeleteSectionTarget(null)}
+                className="v-text-muted hover:v-text-primary cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteSectionTarget(null)}
+                className="min-h-[38px] px-3.5 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
+              >
+                {t("cancel")}
+              </button>
+              <button
+                type="button"
+                disabled={deletingSection}
+                onClick={handleConfirmDeleteSection}
+                className="min-h-[38px] px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11.5px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingSection ? t("saving") : t("confirmDelete")}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
