@@ -33,7 +33,10 @@ async function translateViaGoogleGtx(text, sourceLang, targetLang) {
     `&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
   const res = await fetch(url, {
     method: "GET",
-    headers: { "User-Agent": "Mozilla/5.0" }
+    headers: { "User-Agent": "Mozilla/5.0" },
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(2500)
+      : undefined
   });
   if (!res.ok) {
     throw new Error(`Translation service error (${res.status})`);
@@ -46,6 +49,37 @@ async function translateViaGoogleGtx(text, sourceLang, targetLang) {
     .map((chunk) => (Array.isArray(chunk) ? chunk[0] : ""))
     .join("")
     .trim();
+}
+
+async function translateViaMyMemory(text, sourceLang, targetLang) {
+  if (!text || !text.trim()) return "";
+  if (sourceLang === targetLang) return text.trim();
+  const url =
+    `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 480))}` +
+    `&langpair=${encodeURIComponent(`${sourceLang}|${targetLang}`)}`;
+  const res = await fetch(url, {
+    method: "GET",
+    signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(2500)
+      : undefined
+  });
+  if (!res.ok) {
+    throw new Error(`Fallback translation error (${res.status})`);
+  }
+  const data = await res.json();
+  const translated = String(data?.responseData?.translatedText || "").trim();
+  if (!translated) {
+    throw new Error("Empty fallback translation");
+  }
+  return translated;
+}
+
+async function translateSingleFree(text, sourceLang, targetLang) {
+  try {
+    return await translateViaGoogleGtx(text, sourceLang, targetLang);
+  } catch {
+    return await translateViaMyMemory(text, sourceLang, targetLang);
+  }
 }
 
 export async function translateTitleAndText({ title, text, sourceLang }) {
@@ -67,51 +101,56 @@ export async function translateTitleAndText({ title, text, sourceLang }) {
   const ai = getGeminiClient();
   if (ai) {
     try {
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents:
-          `Translate the following game alliance alert title and message body into Arabic (ar), English (en), and Russian (ru).\n` +
-          `Rules:\n` +
-          `1. Keep the source language (${detected}) accurate and natural, and preserve emojis, formatting, line breaks, and placeholders like {name}.\n` +
-          `2. Do NOT add labels stating whether the mission is individual/solo or group/team.\n` +
-          `3. Return strict JSON with keys ar, en, ru, each having "title" and "text".\n\n` +
-          `Source Title:\n${cleanTitle}\n\nSource Body:\n${cleanText}`,
-        config: {
-          systemInstruction:
-            "You are a precise multilingual localization engine for an international mobile strategy alliance (Arabic, English, Russian). Preserve line breaks and emojis.",
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              ar: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  text: { type: Type.STRING }
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
+          contents:
+            `Translate the following game alliance alert title and message body into Arabic (ar), English (en), and Russian (ru).\n` +
+            `Rules:\n` +
+            `1. Keep the source language (${detected}) accurate and natural, and preserve emojis, formatting, line breaks, and placeholders like {name}.\n` +
+            `2. Do NOT add labels stating whether the mission is individual/solo or group/team.\n` +
+            `3. Return strict JSON with keys ar, en, ru, each having "title" and "text".\n\n` +
+            `Source Title:\n${cleanTitle}\n\nSource Body:\n${cleanText}`,
+          config: {
+            systemInstruction:
+              "You are a precise multilingual localization engine for an international mobile strategy alliance (Arabic, English, Russian). Preserve line breaks and emojis.",
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                ar: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    text: { type: Type.STRING }
+                  },
+                  required: ["title", "text"]
                 },
-                required: ["title", "text"]
+                en: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    text: { type: Type.STRING }
+                  },
+                  required: ["title", "text"]
+                },
+                ru: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    text: { type: Type.STRING }
+                  },
+                  required: ["title", "text"]
+                }
               },
-              en: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  text: { type: Type.STRING }
-                },
-                required: ["title", "text"]
-              },
-              ru: {
-                type: Type.OBJECT,
-                properties: {
-                  title: { type: Type.STRING },
-                  text: { type: Type.STRING }
-                },
-                required: ["title", "text"]
-              }
-            },
-            required: ["ar", "en", "ru"]
+              required: ["ar", "en", "ru"]
+            }
           }
-        }
-      });
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Gemini translation timeout")), 3500)
+        )
+      ]);
 
       const parsed = JSON.parse((response.text ?? "{}").trim());
       if (parsed?.ar && parsed?.en && parsed?.ru) {
@@ -134,11 +173,11 @@ export async function translateTitleAndText({ title, text, sourceLang }) {
         };
       }
     } catch {
-      // Fall through to GTX fallback below
+      // Fall through to free translation fallback below
     }
   }
 
-  // Fallback via Google Translate GTX endpoint when Gemini key is unavailable on Vercel
+  // Fallback via Google Translate GTX / MyMemory when Gemini key is unavailable or timed out
   const langs = ["ar", "en", "ru"];
   const result = {
     ar: { title: cleanTitle, text: cleanText },
@@ -149,8 +188,8 @@ export async function translateTitleAndText({ title, text, sourceLang }) {
   for (const lang of langs) {
     if (lang === detected) continue;
     const [tTitle, tText] = await Promise.all([
-      cleanTitle ? translateViaGoogleGtx(cleanTitle, detected, lang) : Promise.resolve(""),
-      cleanText ? translateViaGoogleGtx(cleanText, detected, lang) : Promise.resolve("")
+      cleanTitle ? translateSingleFree(cleanTitle, detected, lang) : Promise.resolve(""),
+      cleanText ? translateSingleFree(cleanText, detected, lang) : Promise.resolve("")
     ]);
     result[lang] = {
       title: tTitle || cleanTitle,
@@ -183,15 +222,48 @@ export function formatTrilingualDiscordBody({
   return `${arBlock}\n\n\n------\n\n${enBlock}\n\n------\n\n${ruBlock}`;
 }
 
+function hasArabicChars(str) {
+  return /[\u0600-\u06FF]/.test(String(str || ""));
+}
+
+function hasCyrillicChars(str) {
+  return /[\u0400-\u04FF]/.test(String(str || ""));
+}
+
+function hasLatinChars(str) {
+  return /[A-Za-z]/.test(String(str || ""));
+}
+
 export function hasCompleteTranslations(msg) {
   const tr = msg?.translations;
   if (!tr) return false;
-  return Boolean(
-    tr.ar?.title &&
-      tr.ar?.text &&
-      tr.en?.title &&
-      tr.en?.text &&
-      tr.ru?.title &&
-      tr.ru?.text
-  );
+
+  const arTitle = String(tr.ar?.title || "").trim();
+  const arText = String(tr.ar?.text || "").trim();
+  const enTitle = String(tr.en?.title || "").trim();
+  const enText = String(tr.en?.text || "").trim();
+  const ruTitle = String(tr.ru?.title || "").trim();
+  const ruText = String(tr.ru?.text || "").trim();
+
+  if (!arTitle || !arText || !enTitle || !enText || !ruTitle || !ruText) {
+    return false;
+  }
+
+  // Reject cases where Arabic source text/title was copied verbatim into English or Russian
+  if (hasArabicChars(arText) && (hasArabicChars(enText) || hasArabicChars(ruText))) {
+    return false;
+  }
+  if (hasArabicChars(arTitle) && (hasArabicChars(enTitle) || hasArabicChars(ruTitle))) {
+    return false;
+  }
+
+  // Reject cases where English/Russian source text was copied verbatim into other languages
+  if (hasLatinChars(enText) && enText.length > 6 && (enText === arText || enText === ruText)) {
+    return false;
+  }
+  if (hasCyrillicChars(ruText) && ruText.length > 6 && (ruText === arText || ruText === enText)) {
+    return false;
+  }
+
+  return true;
 }
