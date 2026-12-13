@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Calendar, Check, CheckCircle2, Clock, Copy, Database, Play, RefreshCw } from "lucide-react";
+import { AlertTriangle, Calendar, Check, CheckCircle2, Clock, Copy, Database, Play, RefreshCw, Search } from "lucide-react";
 import { AppConfig, CronPingStatus, CronResponse } from "../types";
 import {
+  DAY_SHORT_AR,
   colorNumberToHex,
   computeNextSendAtClient,
   formatCountdownAr,
@@ -39,6 +40,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 }) => {
   const [now, setNow] = useState(() => new Date());
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
+  const [queueQuery, setQueueQuery] = useState("");
 
   const cronEndpointUrl =
     typeof window !== "undefined" ? `${window.location.origin}/api/cron` : "/api/cron";
@@ -74,13 +76,25 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       colorHex: string;
       nextDate: Date | null;
       enabled: boolean;
+      hasChannel: boolean;
       scheduleLabel: string;
     }> = [];
+
+    const hasEnabledChannel = (secId: string, taskId: string) =>
+      config.channels.some(
+        (ch) =>
+          Boolean(ch.enabled) &&
+          Boolean(ch.webhook && ch.webhook.trim()) &&
+          ch.sectionId === secId &&
+          (!ch.taskId || ch.taskId === taskId)
+      );
 
     for (const msg of config.weeklyMessages) {
       const sec = config.sections[msg.channel];
       const isEnabled = msg.enabled && (sec ? sec.enabled : true);
       const nextDate = computeNextSendAtClient(msg, config.gollionAnchorDate, now, false);
+      const daysText = msg.days.map((d) => DAY_SHORT_AR[d]).join("، ");
+      const timesText = msg.times.map(formatTime12HourCompact).join("، ");
       list.push({
         id: msg.id,
         taskName: msg.taskName,
@@ -89,7 +103,8 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
         colorHex: colorNumberToHex(msg.color ?? sec?.color),
         nextDate,
         enabled: isEnabled,
-        scheduleLabel: msg.times.map(formatTime12HourCompact).join("، ")
+        hasChannel: hasEnabledChannel(msg.channel, msg.id),
+        scheduleLabel: daysText ? `${daysText} · ${timesText}` : timesText
       });
     }
 
@@ -105,6 +120,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
         colorHex: colorNumberToHex(gm.color ?? sec?.color),
         nextDate,
         enabled: isEnabled,
+        hasChannel: hasEnabledChannel("gollion", gm.id),
         scheduleLabel: `اليوم ${gm.cycleDay} · ${gm.times.map(formatTime12HourCompact).join("، ")}`
       });
     }
@@ -117,7 +133,18 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
     });
 
     return list;
-  }, [config.weeklyMessages, config.gollionMessages, config.sections, config.gollionAnchorDate, now]);
+  }, [config.weeklyMessages, config.gollionMessages, config.sections, config.channels, config.gollionAnchorDate, now]);
+
+  const filteredQueue = useMemo(() => {
+    const q = queueQuery.trim().toLowerCase();
+    if (!q) return upcomingQueue;
+    return upcomingQueue.filter(
+      (item) =>
+        item.taskName.toLowerCase().includes(q) ||
+        item.sectionName.toLowerCase().includes(q) ||
+        item.scheduleLabel.toLowerCase().includes(q)
+    );
+  }, [upcomingQueue, queueQuery]);
 
   const todaysCount = useMemo(() => {
     return config.weeklyMessages.filter(
@@ -394,41 +421,65 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       {/* Upcoming Ordered Queue + Gollion/Heart Schedule */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <section className="lg:col-span-7 bg-[#121826] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h3 className="text-[13.5px] sm:text-[15px] font-bold text-slate-100">
-              طابور الإرسال القادم (الأقرب أولاً — والمرسلة بالأسفل)
+              طابور الإرسال القادم ({filteredQueue.length})
             </h3>
+            <div className="relative w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={queueQuery}
+                onChange={(e) => setQueueQuery(e.target.value)}
+                placeholder="ابحث في الطابور..."
+                aria-label="بحث في طابور الإرسال القادم"
+                className="w-full min-h-[34px] bg-[#0B0F17] border border-slate-700/80 rounded-lg pr-8 pl-2.5 py-1 text-[11.5px] text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-indigo-500"
+              />
+            </div>
           </div>
           <div className="space-y-2 max-h-[440px] overflow-y-auto">
-            {upcomingQueue.slice(0, 40).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => onSelectSection(t.sectionId)}
-                style={{ borderRightColor: t.colorHex }}
-                className="w-full text-right rounded-xl bg-[#0B0F17] hover:bg-[#161E31] border border-slate-800/90 border-r-4 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-              >
-                <div className="min-w-0">
-                  <div
-                    className={`text-[12px] font-semibold truncate ${
-                      t.enabled ? "text-slate-100" : "text-slate-500 line-through"
+            {filteredQueue.length === 0 ? (
+              <div className="rounded-xl bg-[#0B0F17] border border-slate-800/80 p-4 text-center text-[11.5px] text-slate-400">
+                لا توجد مهام مطابقة للبحث في طابور الإرسال.
+              </div>
+            ) : (
+              filteredQueue.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => onSelectSection(t.sectionId)}
+                  style={{ borderRightColor: t.colorHex }}
+                  className="w-full text-right rounded-xl bg-[#0B0F17] hover:bg-[#161E31] border border-slate-800/90 border-r-4 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span
+                        className={`text-[12px] font-semibold truncate ${
+                          t.enabled ? "text-slate-100" : "text-slate-500 line-through"
+                        }`}
+                      >
+                        {t.taskName}
+                      </span>
+                      {t.enabled && !t.hasChannel && (
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-300 shrink-0">
+                          بدون قناة ديسكورد
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10.5px] text-slate-400">
+                      {t.sectionName} · {t.scheduleLabel}
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums shrink-0 ${
+                      t.enabled ? "text-emerald-300 font-semibold" : "text-slate-500"
                     }`}
                   >
-                    {t.taskName}
-                  </div>
-                  <div className="text-[10.5px] text-slate-400">
-                    {t.sectionName} · {t.scheduleLabel}
-                  </div>
-                </div>
-                <span
-                  className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                    t.enabled ? "text-emerald-300 font-semibold" : "text-slate-500"
-                  }`}
-                >
-                  {t.enabled ? formatCountdownAr(t.nextDate, now) : "متوقف"}
-                </span>
-              </button>
-            ))}
+                    {t.enabled ? formatCountdownAr(t.nextDate, now) : "متوقف"}
+                  </span>
+                </button>
+              ))
+            )}
           </div>
         </section>
 

@@ -58,10 +58,15 @@ interface MessagesSectionViewProps {
   onSaveMessage: (msgId: string) => Promise<void>;
   onUpdateSection: (sectionId: string, patch: Partial<SectionConfig>) => void;
   onUpdateConfig: (updater: (prev: AppConfig) => AppConfig, options?: UpdateConfigOptions) => void;
+  onCreateAndSave?: (
+    updater: (prev: AppConfig) => AppConfig,
+    successMessage?: string
+  ) => Promise<boolean>;
   onTranslate: (payload: {
     title: string;
     text: string;
     sourceLang?: "ar" | "en" | "ru";
+    silent?: boolean;
   }) => Promise<{ sourceLang: "ar" | "en" | "ru"; translations: TrilingualTranslations } | null>;
   onTestSend: (payload: {
     sectionId: string;
@@ -89,6 +94,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   onSaveMessage,
   onUpdateSection,
   onUpdateConfig,
+  onCreateAndSave,
   onTranslate,
   onTestSend,
   testingSendId
@@ -137,19 +143,20 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const [autoMatchedMsgColor, setAutoMatchedMsgColor] = useState<Record<string, boolean>>({});
   const debounceTimers = useRef<Record<string, number>>({});
 
-  // New message draft state (defaulting to the Saudi day/minute of next upcoming minute)
+  // New message draft state (defaulting to +2 minutes ahead in Saudi time so typing/saving won't roll to next week)
   const [newTaskName, setNewTaskName] = useState("");
   const [newText, setNewText] = useState("");
   const [newDays, setNewDays] = useState<number[]>(() => [
-    getRiyadhNowParts(new Date(Date.now() + 60000)).dayOfWeek
+    getRiyadhNowParts(new Date(Date.now() + 2 * 60000)).dayOfWeek
   ]);
   const [newTimes, setNewTimes] = useState<string[]>(() => [
-    getRiyadhNowParts(new Date(Date.now() + 60000)).hhmm
+    getRiyadhNowParts(new Date(Date.now() + 2 * 60000)).hhmm
   ]);
   const [newCycleDay, setNewCycleDay] = useState<1 | 2>(1);
   const [newColor, setNewColor] = useState<number>(section.color);
   const [newTranslations, setNewTranslations] = useState<TrilingualTranslations | null>(null);
   const [newTranslating, setNewTranslating] = useState(false);
+  const [creatingMsg, setCreatingMsg] = useState(false);
 
   useEffect(() => {
     setNewColor(section.color);
@@ -166,7 +173,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     const handle = window.setTimeout(async () => {
       setNewTranslating(true);
       try {
-        const res = await onTranslate({ title: newTaskName, text: newText });
+        const res = await onTranslate({ title: newTaskName, text: newText, silent: true });
         if (!cancelled && res?.translations) {
           setNewTranslations(res.translations);
         }
@@ -277,7 +284,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     debounceTimers.current[msgId] = window.setTimeout(async () => {
       setTranslatingIds((prev) => ({ ...prev, [msgId]: true }));
       try {
-        const res = await onTranslate({ title: nextTitle, text: nextBody });
+        const res = await onTranslate({ title: nextTitle, text: nextBody, silent: true });
         if (res?.translations) {
           if (isGollion) {
             handleUpdateGollionMsg(
@@ -353,102 +360,121 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
   const handleCreateMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTaskName.trim() || !newText.trim()) return;
+    if (creatingMsg || !newTaskName.trim() || !newText.trim()) return;
 
-    let finalTr = newTranslations;
-    let detectedLang: "ar" | "en" | "ru" = "ar";
-    if (!finalTr) {
-      setNewTranslating(true);
-      const res = await onTranslate({ title: newTaskName.trim(), text: newText.trim() });
-      setNewTranslating(false);
-      if (res?.translations) {
-        finalTr = res.translations;
-        detectedLang = res.sourceLang;
+    setCreatingMsg(true);
+    try {
+      let finalTr = newTranslations;
+      let detectedLang: "ar" | "en" | "ru" = "ar";
+      if (!finalTr) {
+        setNewTranslating(true);
+        try {
+          const res = await Promise.race([
+            onTranslate({ title: newTaskName.trim(), text: newText.trim(), silent: true }),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+          ]);
+          if (res?.translations) {
+            finalTr = res.translations;
+            detectedLang = res.sourceLang;
+          }
+        } finally {
+          setNewTranslating(false);
+        }
       }
-    }
 
-    const newId = `${isGollion ? "g" : "m"}_${Date.now()}`;
-    const isIndividual =
-      section.id === "events" ||
-      section.id === "turbo" ||
-      newTaskName.includes("الزعيم مجموعة");
-    const detectedFallback: "ar" | "en" | "ru" = /[\u0600-\u06FF]/.test(
-      `${newTaskName}\n${newText}`
-    )
-      ? "ar"
-      : /[\u0400-\u04FF]/.test(`${newTaskName}\n${newText}`)
-      ? "ru"
-      : "en";
-    const fallbackTranslations: TrilingualTranslations = {
-      ar:
-        detectedFallback === "ar"
-          ? { title: newTaskName.trim(), text: newText.trim() }
-          : { title: "", text: "" },
-      en:
-        detectedFallback === "en"
-          ? { title: newTaskName.trim(), text: newText.trim() }
-          : { title: "", text: "" },
-      ru:
-        detectedFallback === "ru"
-          ? { title: newTaskName.trim(), text: newText.trim() }
-          : { title: "", text: "" }
-    };
-
-    if (isGollion) {
-      const msg: GollionMessage = {
-        id: newId,
-        taskName: newTaskName.trim(),
-        enabled: true,
-        cycleDay: newCycleDay,
-        times: newTimes.length > 0 ? [...newTimes] : ["21:00"],
-        channel: "gollion",
-        color: newColor,
-        thumbnail: "",
-        image: "",
-        defaultThumbnail: "",
-        defaultImage: "",
-        defaultImagesConfirmed: false,
-        text: newText.trim(),
-        sourceLang: finalTr ? detectedLang : detectedFallback,
-        needsTranslation: !finalTr,
-        translations: finalTr || fallbackTranslations
+      const newId = `${isGollion ? "g" : "m"}_${Date.now()}`;
+      const isIndividual =
+        section.id === "events" ||
+        section.id === "turbo" ||
+        newTaskName.includes("الزعيم مجموعة");
+      const detectedFallback: "ar" | "en" | "ru" = /[\u0600-\u06FF]/.test(
+        `${newTaskName}\n${newText}`
+      )
+        ? "ar"
+        : /[\u0400-\u04FF]/.test(`${newTaskName}\n${newText}`)
+        ? "ru"
+        : "en";
+      const fallbackTranslations: TrilingualTranslations = {
+        ar:
+          detectedFallback === "ar"
+            ? { title: newTaskName.trim(), text: newText.trim() }
+            : { title: "", text: "" },
+        en:
+          detectedFallback === "en"
+            ? { title: newTaskName.trim(), text: newText.trim() }
+            : { title: "", text: "" },
+        ru:
+          detectedFallback === "ru"
+            ? { title: newTaskName.trim(), text: newText.trim() }
+            : { title: "", text: "" }
       };
-      onUpdateConfig(
-        (prev) => ({ ...prev, gollionMessages: [...prev.gollionMessages, msg] }),
-        { autoSaveImmediate: true }
-      );
-    } else {
-      const msg: WeeklyMessage = {
-        id: newId,
-        taskName: newTaskName.trim(),
-        enabled: true,
-        days: newDays.length > 0 ? [...newDays].sort((a, b) => a - b) : [1],
-        times: newTimes.length > 0 ? [...newTimes] : ["20:00"],
-        channel: section.id,
-        taskType: isIndividual ? "individual" : "standard",
-        color: newColor,
-        thumbnail: "",
-        image: "",
-        defaultThumbnail: "",
-        defaultImage: "",
-        defaultImagesConfirmed: false,
-        text: newText.trim(),
-        sourceLang: finalTr ? detectedLang : detectedFallback,
-        needsTranslation: !finalTr,
-        translations: finalTr || fallbackTranslations
-      };
-      onUpdateConfig(
-        (prev) => ({ ...prev, weeklyMessages: [...prev.weeklyMessages, msg] }),
-        { autoSaveImmediate: true }
-      );
-    }
 
-    setNewTaskName("");
-    setNewText("");
-    setNewTranslations(null);
-    setShowAddForm(false);
-    setSelectedId(newId);
-    setExpandedId(newId);
+      const updater = isGollion
+        ? (prev: AppConfig): AppConfig => {
+            const msg: GollionMessage = {
+              id: newId,
+              taskName: newTaskName.trim(),
+              enabled: true,
+              cycleDay: newCycleDay,
+              times: newTimes.length > 0 ? [...newTimes] : ["21:00"],
+              channel: "gollion",
+              color: newColor,
+              thumbnail: "",
+              image: "",
+              defaultThumbnail: "",
+              defaultImage: "",
+              defaultImagesConfirmed: false,
+              text: newText.trim(),
+              sourceLang: finalTr ? detectedLang : detectedFallback,
+              needsTranslation: !finalTr,
+              translations: finalTr || fallbackTranslations
+            };
+            return { ...prev, gollionMessages: [...prev.gollionMessages, msg] };
+          }
+        : (prev: AppConfig): AppConfig => {
+            const msg: WeeklyMessage = {
+              id: newId,
+              taskName: newTaskName.trim(),
+              enabled: true,
+              days: newDays.length > 0 ? [...newDays].sort((a, b) => a - b) : [1],
+              times: newTimes.length > 0 ? [...newTimes] : ["20:00"],
+              channel: section.id,
+              taskType: isIndividual ? "individual" : "standard",
+              color: newColor,
+              thumbnail: "",
+              image: "",
+              defaultThumbnail: "",
+              defaultImage: "",
+              defaultImagesConfirmed: false,
+              text: newText.trim(),
+              sourceLang: finalTr ? detectedLang : detectedFallback,
+              needsTranslation: !finalTr,
+              translations: finalTr || fallbackTranslations
+            };
+            return { ...prev, weeklyMessages: [...prev.weeklyMessages, msg] };
+          };
+
+      let savedOk = true;
+      if (onCreateAndSave) {
+        savedOk = await onCreateAndSave(
+          updater,
+          `تمت إضافة مهمة «${newTaskName.trim()}» وحفظها في قاعدة البيانات.`
+        );
+      } else {
+        onUpdateConfig(updater, { autoSaveImmediate: true });
+      }
+
+      if (savedOk) {
+        setNewTaskName("");
+        setNewText("");
+        setNewTranslations(null);
+        setShowAddForm(false);
+        setSelectedId(newId);
+        setExpandedId(newId);
+      }
+    } finally {
+      setCreatingMsg(false);
+    }
   };
 
   const allSectionOptions = Object.values(config.sections);
@@ -461,15 +487,23 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       )
     : `رسالة تجريبية لقسم ${section.name}. أضف رسالة أو اختر مهمة من القائمة بالأسفل لمعاينتها مباشرة باللغات الثلاث.`;
 
-  const newDraftCountdown = useMemo(() => {
-    const dt = computeNextSendAtClient(
+  const newDraftNextDt = useMemo(() => {
+    return computeNextSendAtClient(
       { days: newDays, times: newTimes, cycleDay: newCycleDay },
       config.gollionAnchorDate,
       now,
       isGollion
     );
-    return formatCountdownAr(dt, now);
   }, [newDays, newTimes, newCycleDay, config.gollionAnchorDate, now, isGollion]);
+
+  const newDraftCountdown = useMemo(
+    () => formatCountdownAr(newDraftNextDt, now),
+    [newDraftNextDt, now]
+  );
+
+  const isNewDraftFar = Boolean(
+    newDraftNextDt && newDraftNextDt.getTime() - now.getTime() > 23 * 3600 * 1000
+  );
 
   return (
     <div className="space-y-4">
@@ -568,7 +602,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             type="button"
             onClick={() => {
               if (!showAddForm) {
-                const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 60000));
+                const nextMinRiyadh = getRiyadhNowParts(new Date(Date.now() + 2 * 60000));
                 setNewDays([nextMinRiyadh.dayOfWeek]);
                 setNewTimes([nextMinRiyadh.hhmm]);
               }
@@ -628,6 +662,15 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                   <span>الوقت المتبقي: {newDraftCountdown}</span>
                 </div>
               </div>
+
+              {isNewDraftFar && (
+                <div className="rounded-lg bg-amber-500/10 border border-amber-500/30 px-2.5 py-1.5 text-[11px] text-amber-200 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    تنبيه: هذا الموعد بعد أكثر من يوم — إذا فات الوقت اليوم فسيُجدول للأسبوع/الدورة القادمة.
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -783,16 +826,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={creatingMsg}
                 onClick={() => setShowAddForm(false)}
-                className="min-h-[38px] px-3 rounded-lg bg-slate-800 text-slate-300 text-[11.5px] cursor-pointer"
+                className="min-h-[38px] px-3 rounded-lg bg-slate-800 disabled:opacity-50 text-slate-300 text-[11.5px] cursor-pointer"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="min-h-[38px] px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11.5px] font-semibold cursor-pointer"
+                disabled={creatingMsg || !newTaskName.trim() || !newText.trim()}
+                className="min-h-[38px] px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white text-[11.5px] font-semibold cursor-pointer"
               >
-                إضافة المهمة وحفظ الترجمات
+                {creatingMsg ? "جارٍ إضافة المهمة وحفظها..." : "إضافة المهمة وحفظ الترجمات"}
               </button>
             </div>
           </form>
