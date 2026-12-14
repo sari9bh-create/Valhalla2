@@ -1,4 +1,12 @@
-import { AppConfig, DashboardLang, SectionConfig, UserPermissions, UserPublic } from "../types";
+import {
+  AppConfig,
+  DashboardLang,
+  MemberRankId,
+  SectionConfig,
+  SectionIconId,
+  UserPermissions,
+  UserPublic
+} from "../types";
 
 export const ALLIANCE_LOGO_PATH = "/assets/aistudio/Picsart_26-11-12_19-04-25-252_e2817f95.png";
 
@@ -166,10 +174,86 @@ export type PrivilegeTier =
   | "supervisor"
   | "pending";
 
+export function normalizeMemberRankClient(
+  rawRank?: string | null,
+  role: "admin" | "member" = "member",
+  permissions?: Partial<UserPermissions> | null,
+  assignedSections?: string[] | null
+): MemberRankId {
+  if (role === "admin") return "shield";
+  const valid: MemberRankId[] = [
+    "shield",
+    "shield_check",
+    "shield_plus",
+    "shield_half",
+    "crown",
+    "castle",
+    "key",
+    "flag",
+    "star",
+    "sparkles",
+    "sparkle",
+    "sun",
+    "moon",
+    "gem",
+    "diamond",
+    "award",
+    "medal",
+    "trophy",
+    "swords",
+    "sword",
+    "axe",
+    "flame",
+    "zap",
+    "crosshair",
+    "flower",
+    "rose",
+    "heart",
+    "feather",
+    "leaf",
+    "snowflake",
+    "bird",
+    "rocket"
+  ];
+  const clean = String(rawRank || "").trim().toLowerCase() as MemberRankId;
+  if (valid.includes(clean)) return clean;
+  const perms = normalizePermissionsClient(permissions, "member");
+  const secCount = normalizeAssignedSectionsClient(assignedSections).length;
+  if (perms.fullAccess) return "crown";
+  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) return "star";
+  if (secCount >= 1) return "flower";
+  return "award";
+}
+
+export function getDefaultSectionIcon(section?: SectionConfig | null): SectionIconId {
+  if (section?.icon) return section.icon;
+  switch (section?.id) {
+    case "arcadia":
+      return "swords";
+    case "tank":
+      return "shield";
+    case "siege":
+      return "crown";
+    case "gollion":
+      return "flame";
+    case "events":
+      return "trophy";
+    case "turbo":
+      return "zap";
+    case "vs":
+      return "crosshair";
+    case "heart":
+      return "heart";
+    default:
+      return "sparkles";
+  }
+}
+
 export interface MemberPrivilegeMeta {
   score: number;
   tier: PrivilegeTier;
   colorHex: string;
+  rank: MemberRankId;
   tierLabel: Record<DashboardLang, string>;
 }
 
@@ -179,6 +263,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
       score: 0,
       tier: "pending",
       colorHex: "#64748B",
+      rank: "award",
       tierLabel: { ar: "بدون صلاحيات", en: "No Access", ru: "Без прав" }
     };
   }
@@ -186,12 +271,14 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
     return {
       score: 1000,
       tier: "founder",
-      colorHex: "#EAB308",
-      tierLabel: { ar: "المدير الأساسي (Admin)", en: "Primary Admin", ru: "Главный Админ" }
+      colorHex: "#F59E0B",
+      rank: "shield",
+      tierLabel: { ar: "المدير الأساسي", en: "Primary Admin", ru: "Главный Админ" }
     };
   }
   const perms = normalizePermissionsClient(user.permissions, "member");
   const secCount = normalizeAssignedSectionsClient(user.assignedSections).length;
+  const rank = normalizeMemberRankClient(user.rank, "member", perms, user.assignedSections);
   let score = secCount * 10;
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
@@ -202,6 +289,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
       score,
       tier: "full_admin",
       colorHex: "#A855F7",
+      rank,
       tierLabel: { ar: "صلاحيات كاملة", en: "Full Access", ru: "Полные права" }
     };
   }
@@ -210,6 +298,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
       score,
       tier: "senior_supervisor",
       colorHex: "#10B981",
+      rank,
       tierLabel: { ar: "مشرف أول", en: "Senior Supervisor", ru: "Старший модератор" }
     };
   }
@@ -218,6 +307,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
       score,
       tier: "supervisor",
       colorHex: "#0EA5E9",
+      rank,
       tierLabel: { ar: "مشرف قسم", en: "Section Supervisor", ru: "Модератор раздела" }
     };
   }
@@ -225,6 +315,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
     score: 0,
     tier: "pending",
     colorHex: "#94A3B8",
+    rank,
     tierLabel: { ar: "عضو جديد (بدون صلاحيات)", en: "Pending (0 Access)", ru: "Новый (0 прав)" }
   };
 }
