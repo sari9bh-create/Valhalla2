@@ -8,6 +8,78 @@ export interface UserPermissions {
   canManageSupervisors: boolean;
 }
 
+export type MemberRankId =
+  | "shield"
+  | "shield_check"
+  | "shield_plus"
+  | "shield_half"
+  | "crown"
+  | "castle"
+  | "key"
+  | "flag"
+  | "star"
+  | "sparkles"
+  | "sparkle"
+  | "sun"
+  | "moon"
+  | "gem"
+  | "diamond"
+  | "award"
+  | "medal"
+  | "trophy"
+  | "swords"
+  | "sword"
+  | "axe"
+  | "flame"
+  | "zap"
+  | "crosshair"
+  | "flower"
+  | "rose"
+  | "heart"
+  | "feather"
+  | "leaf"
+  | "snowflake"
+  | "bird"
+  | "rocket";
+
+export type SectionIconId =
+  | "swords"
+  | "sword"
+  | "shield"
+  | "shield_check"
+  | "shield_plus"
+  | "shield_half"
+  | "crown"
+  | "castle"
+  | "flag"
+  | "star"
+  | "sparkles"
+  | "sparkle"
+  | "sun"
+  | "moon"
+  | "flame"
+  | "trophy"
+  | "medal"
+  | "award"
+  | "gem"
+  | "diamond"
+  | "zap"
+  | "crosshair"
+  | "target"
+  | "axe"
+  | "hammer"
+  | "heart"
+  | "flower"
+  | "rose"
+  | "feather"
+  | "leaf"
+  | "snowflake"
+  | "bird"
+  | "rocket"
+  | "bell"
+  | "compass"
+  | "anchor";
+
 export interface UserPublic {
   id: string;
   role: UserRole;
@@ -16,6 +88,7 @@ export interface UserPublic {
   username: string;
   email: string;
   avatar?: string;
+  rank?: MemberRankId;
   assignedSections?: string[];
   permissions?: UserPermissions;
   enabled: boolean;
@@ -39,6 +112,7 @@ export interface SectionConfig {
   id: string;
   name: string;
   title: string;
+  icon?: SectionIconId;
   color: number;
   enabled: boolean;
   thumbnail: string;

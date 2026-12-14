@@ -12,9 +12,7 @@ import {
   RefreshCw,
   Save,
   Settings,
-  Shield,
   Trash2,
-  User,
   X
 } from "lucide-react";
 import { AccountSettingsView } from "./components/AccountSettingsView";
@@ -23,6 +21,11 @@ import { ColorPickerField } from "./components/ColorPickerField";
 import { DiscordChannelsView } from "./components/DiscordChannelsView";
 import { LoginScreen } from "./components/LoginScreen";
 import { MessagesSectionView, UpdateConfigOptions } from "./components/MessagesSectionView";
+import {
+  MemberRankIcon,
+  SECTION_ICON_OPTIONS,
+  SectionEmblemIcon
+} from "./components/RankAndSectionIcons";
 import { ScheduleOverviewView } from "./components/ScheduleOverviewView";
 import { ThemeLangSwitcher } from "./components/ThemeLangSwitcher";
 import { DAY_SHORT_BY_LANG, createTranslator, translateUi } from "./i18n";
@@ -35,7 +38,9 @@ import {
   DashboardLang,
   DashboardTheme,
   GollionMessage,
+  MemberRankId,
   SectionConfig,
+  SectionIconId,
   TrilingualTranslations,
   UserPermissions,
   WeeklyMessage
@@ -52,6 +57,7 @@ import {
   canCreateSectionClient,
   canDeleteSectionClient,
   canManageSectionClient,
+  getDefaultSectionIcon,
   getMemberPrivilegeMetaClient,
   isPrimaryAdminClient
 } from "./utils/permissions";
@@ -224,6 +230,7 @@ export default function App() {
   const [newSecName, setNewSecName] = useState("");
   const [newSecTitle, setNewSecTitle] = useState("");
   const [newSecColor, setNewSecColor] = useState(COLOR_PRESETS[0]);
+  const [newSecIcon, setNewSecIcon] = useState<SectionIconId>("sparkles");
   const [creatingSection, setCreatingSection] = useState(false);
 
   // Delete Section Confirmation Modal
@@ -672,6 +679,7 @@ export default function App() {
     const isInstant =
       patch.enabled !== undefined ||
       patch.color !== undefined ||
+      patch.icon !== undefined ||
       patch.thumbnail !== undefined ||
       patch.image !== undefined ||
       patch.defaultImagesConfirmed !== undefined ||
@@ -868,6 +876,7 @@ export default function App() {
     newName: string;
     newTitle: string;
     newAvatar: string;
+    newRank?: MemberRankId;
     newUsername: string;
     newEmail: string;
     newPassword: string;
@@ -900,6 +909,7 @@ export default function App() {
     name: string;
     title: string;
     avatar: string;
+    rank?: MemberRankId;
     username: string;
     email: string;
     password: string;
@@ -934,6 +944,7 @@ export default function App() {
     name?: string;
     title?: string;
     avatar?: string;
+    rank?: MemberRankId;
     username?: string;
     email?: string;
     enabled?: boolean;
@@ -1032,6 +1043,7 @@ export default function App() {
       name: newSecName.trim(),
       title: newSecTitle.trim() || newSecName.trim(),
       color: hexToColorNumber(newSecColor),
+      icon: newSecIcon,
       enabled: true,
       thumbnail: "",
       image: "",
@@ -1052,6 +1064,7 @@ export default function App() {
     if (ok) {
       setNewSecName("");
       setNewSecTitle("");
+      setNewSecIcon("sparkles");
       setShowNewSectionModal(false);
       setMainTab("sections");
       setActiveSectionId(id);
@@ -1157,25 +1170,25 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen v-canvas pb-20 lg:pb-8">
+    <div className="min-h-screen v-canvas pb-16 lg:pb-8">
       {/* Compact Top Bar: [Alliance Logo + Brand] — [4 Nav Tabs] — [Primary Save/AutoSaved + Refresh + Logout] */}
-      <header className="sticky top-0 z-30 h-14 v-header backdrop-blur-md border-b v-border px-3 sm:px-6 flex items-center justify-between gap-3">
-        <div className="min-w-0 flex items-center gap-2.5">
+      <header className="sticky top-0 z-30 h-12 sm:h-14 v-header backdrop-blur-md border-b v-border px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="min-w-0 flex items-center gap-2">
           <img
             src={ALLIANCE_LOGO_PATH}
             alt="VLH Logo"
-            className="w-8 h-8 rounded-lg object-cover border v-border shrink-0"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover border v-border shrink-0"
           />
-          <span className="font-display text-[15px] sm:text-[17px] font-bold v-text-primary whitespace-nowrap shrink-0 sm:truncate">
+          <span className="font-display text-[13.5px] sm:text-[16px] font-bold v-text-primary whitespace-nowrap shrink-0 sm:truncate">
             <span className="sm:hidden">Valhalla</span>
             <span className="hidden sm:inline">{t("appName")}</span>
           </span>
           {config.currentUser && (
             <span
-              className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-md border v-surface-2 v-border shrink-0"
+              className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-md border v-surface-2 v-border shrink-0"
               style={{ color: currentPrivilege.colorHex }}
             >
-              {isPrimaryAdmin ? <Shield className="w-3 h-3" /> : <User className="w-3 h-3" />}
+              <MemberRankIcon rank={currentPrivilege.rank} className="w-3 h-3 shrink-0" />
               <span>{config.currentUser.name || config.currentUser.username}</span>
             </span>
           )}
@@ -1209,15 +1222,15 @@ export default function App() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {dirtyMessageIds.size > 0 ? (
             <button
               type="button"
               onClick={handleSaveAllDirtyMessages}
               disabled={saving}
-              className="min-h-[36px] px-3 sm:px-4 rounded-xl text-[11.5px] sm:text-[12.5px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer v-accent-btn transition-colors"
+              className="min-h-[30px] sm:min-h-[36px] px-2 sm:px-3.5 rounded-lg sm:rounded-xl text-[10.5px] sm:text-[12px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer v-accent-btn transition-colors"
             >
-              <Save className="w-3.5 h-3.5" />
+              <Save className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>
                 {saving
                   ? t("saving")
@@ -1225,8 +1238,8 @@ export default function App() {
               </span>
             </button>
           ) : (
-            <span className="min-h-[36px] px-3 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 v-ok-box">
-              <CheckCircle2 className="w-3.5 h-3.5" />
+            <span className="min-h-[30px] sm:min-h-[36px] px-2 sm:px-3 rounded-lg sm:rounded-xl text-[10.5px] sm:text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 v-ok-box">
+              <CheckCircle2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
               <span>{saving ? t("saving") : t("autoSaved")}</span>
             </span>
           )}
@@ -1237,9 +1250,9 @@ export default function App() {
             disabled={refreshing}
             aria-label={t("refresh")}
             title={t("refresh")}
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl v-ghost-btn flex items-center justify-center cursor-pointer transition-colors"
+            className="min-h-[30px] min-w-[30px] sm:min-h-[36px] sm:min-w-[36px] px-1.5 sm:px-2.5 rounded-lg sm:rounded-xl v-ghost-btn flex items-center justify-center cursor-pointer transition-colors"
           >
-            <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+            <RefreshCw className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${refreshing ? "animate-spin" : ""}`} />
           </button>
 
           <button
@@ -1247,25 +1260,26 @@ export default function App() {
             onClick={() => guardedNavigate({ type: "logout" })}
             aria-label={t("logout")}
             title={t("logout")}
-            className="min-h-[36px] min-w-[36px] px-2.5 rounded-xl v-ghost-btn hover:text-rose-500 flex items-center justify-center cursor-pointer transition-colors"
+            className="min-h-[30px] min-w-[30px] sm:min-h-[36px] sm:min-w-[36px] px-1.5 sm:px-2.5 rounded-lg sm:rounded-xl v-ghost-btn hover:text-rose-500 flex items-center justify-center cursor-pointer transition-colors"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           </button>
         </div>
       </header>
 
-      {/* Workspace Controls Bar: 3 Languages (AR/EN/RU) + 3 Visual Modes (Luxury Dark / Youth White / Blush Rose) */}
-      <div className="border-b v-border v-surface/60">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+      {/* Integrated Borderless Controls Strip (Languages right / Mode color swatches left) */}
+      <div className="border-b v-border">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 py-1.5 space-y-1">
           <ThemeLangSwitcher
             lang={lang}
             theme={theme}
             onChangeLang={setLang}
             onChangeTheme={setTheme}
+            compact
           />
           {!canCreateSection && (
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold v-warn-box px-2.5 py-1 rounded-lg">
-              <Lock className="w-3.5 h-3.5 shrink-0" />
+            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold v-warn-box px-2 py-0.5 rounded-md w-fit">
+              <Lock className="w-3 h-3 shrink-0" />
               <span>{t("zeroPermBadge")}</span>
             </div>
           )}
@@ -1276,7 +1290,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-16 left-3 right-3 sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3.5 py-2.5 shadow-xl flex items-start gap-2 text-[12px]"
+          className="fixed bottom-14 left-2.5 right-2.5 sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3 py-2 shadow-xl flex items-start gap-2 text-[11.5px] sm:text-[12px]"
           style={{
             backgroundColor: toast.type === "success" ? "var(--toast-ok-bg)" : "var(--toast-err-bg)",
             borderColor: toast.type === "success" ? "var(--ok-border)" : "var(--err-border)",
@@ -1301,9 +1315,9 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <div className="max-w-7xl mx-auto px-3 sm:px-6 pt-3.5 sm:pt-5">
+      <div className="max-w-7xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4">
         {mainTab === "sections" && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-start">
             {/* Desktop Sidebar for Sections */}
             <aside className="hidden lg:block lg:col-span-3 v-surface border v-border rounded-2xl p-3 space-y-2 sticky top-18">
               <div className="flex items-center justify-between px-1.5 pb-1.5 border-b v-border">
@@ -1329,30 +1343,37 @@ export default function App() {
                   const hex = colorNumberToHex(sec.color);
                   const canEditSec = canManageSectionClient(config.currentUser, sec, sec.id);
                   const deleteVerdict = canDeleteSectionClient(config.currentUser, sec, config, lang);
+                  const secIcon = getDefaultSectionIcon(sec);
                   return (
                     <div key={sec.id} className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
-                        className={`flex-1 min-w-0 rounded-xl px-2.5 py-2.5 flex items-center justify-between gap-2 text-[12.5px] transition-colors cursor-pointer ${
+                        className={`flex-1 min-w-0 rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-[12px] transition-colors cursor-pointer ${
                           isActive
                             ? "v-accent-soft font-semibold"
                             : "border border-transparent v-text-secondary hover:bg-black/5 dark:hover:bg-white/5"
                         }`}
+                        style={{
+                          borderInlineStartWidth: "3px",
+                          borderInlineStartColor: hex
+                        }}
                       >
                         <span className="flex items-center gap-2 min-w-0">
                           <span
-                            className="w-2.5 h-2.5 rounded-sm shrink-0"
-                            style={{ backgroundColor: hex }}
+                            className="w-6 h-6 rounded-lg flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: `${hex}22`, color: hex }}
                             aria-hidden="true"
-                          />
+                          >
+                            <SectionEmblemIcon icon={secIcon} className="w-3.5 h-3.5" />
+                          </span>
                           <span className="truncate">{sec.name}</span>
                           {!canEditSec && (
                             <Lock className="w-3 h-3 v-text-muted shrink-0" aria-hidden="true" />
                           )}
                         </span>
                         <span
-                          className="text-[10.5px] shrink-0 font-medium"
+                          className="text-[10px] shrink-0 font-medium"
                           style={{ color: sec.enabled ? "var(--ok-text)" : "var(--text-muted)" }}
                         >
                           {sec.enabled ? t("enabled") : t("disabled")}
@@ -1365,7 +1386,7 @@ export default function App() {
                           aria-label={`${t("deleteSection")}: ${sec.name}`}
                           title={t("deleteSection")}
                           onClick={() => setDeleteSectionTarget(sec)}
-                          className="min-h-[36px] min-w-[32px] rounded-lg v-err-box flex items-center justify-center cursor-pointer hover:opacity-85 shrink-0"
+                          className="min-h-[34px] min-w-[30px] rounded-lg v-err-box flex items-center justify-center cursor-pointer hover:opacity-85 shrink-0"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1376,28 +1397,34 @@ export default function App() {
               </div>
             </aside>
 
-            {/* Mobile Horizontal Scrollable Section Selector */}
+            {/* Compact Mobile Horizontal Scrollable Section Selector */}
             <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto pb-1">
               {sectionsList.map((sec) => {
                 const isActive = activeSection?.id === sec.id;
                 const hex = colorNumberToHex(sec.color);
                 const canEditSec = canManageSectionClient(config.currentUser, sec, sec.id);
+                const secIcon = getDefaultSectionIcon(sec);
                 return (
                   <button
                     key={sec.id}
                     type="button"
                     onClick={() => guardedNavigate({ type: "section", sectionId: sec.id })}
-                    className={`min-h-[38px] px-3 rounded-xl border text-[11.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`min-h-[31px] px-2.5 rounded-lg border text-[10.5px] font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       isActive ? "v-accent-btn font-semibold" : "v-surface v-border v-text-secondary"
                     }`}
+                    style={
+                      !isActive
+                        ? { borderInlineStartWidth: "3px", borderInlineStartColor: hex }
+                        : undefined
+                    }
                   >
-                    <span
-                      className="w-2 h-2 rounded-sm shrink-0"
-                      style={{ backgroundColor: hex }}
-                      aria-hidden="true"
+                    <SectionEmblemIcon
+                      icon={secIcon}
+                      className="w-3 h-3 shrink-0"
+                      style={{ color: isActive ? "#ffffff" : hex }}
                     />
                     <span>{sec.name}</span>
-                    {!canEditSec && <Lock className="w-3 h-3 opacity-75 shrink-0" />}
+                    {!canEditSec && <Lock className="w-2.5 h-2.5 opacity-75 shrink-0" />}
                   </button>
                 );
               })}
@@ -1406,10 +1433,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowNewSectionModal(true)}
-                  className="min-h-[38px] px-3 rounded-xl v-surface border border-dashed v-border text-[11.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[31px] px-2.5 rounded-lg v-surface border border-dashed v-border text-[10.5px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                   style={{ color: "var(--accent-text)" }}
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3 h-3" />
                   <span>{t("newSectionBtn")}</span>
                 </button>
               )}
@@ -1507,7 +1534,7 @@ export default function App() {
       {/* Mobile Bottom Thumb Navigation Bar */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-14 v-header backdrop-blur-md border-t v-border grid grid-cols-4 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-12 v-header backdrop-blur-md border-t v-border grid grid-cols-4 items-center"
       >
         {(
           [
@@ -1529,8 +1556,8 @@ export default function App() {
               }`}
               style={active ? { color: "var(--accent-text)" } : undefined}
             >
-              <Icon className="w-4 h-4" />
-              <span className="text-[10.5px] font-medium leading-none">{item.label}</span>
+              <Icon className="w-3.5 h-3.5" />
+              <span className="text-[9.5px] font-medium leading-none">{item.label}</span>
             </button>
           );
         })}
@@ -1693,18 +1720,43 @@ export default function App() {
                 lang={lang}
               />
 
+              <div>
+                <span className="block text-[11px] v-text-secondary mb-1.5">
+                  {t("sectionIconLabel")}
+                </span>
+                <div className="max-h-[120px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface-2 flex flex-wrap gap-1.5">
+                  {SECTION_ICON_OPTIONS.map((ic) => {
+                    const active = newSecIcon === ic;
+                    return (
+                      <button
+                        key={ic}
+                        type="button"
+                        title={ic}
+                        aria-label={ic}
+                        onClick={() => setNewSecIcon(ic)}
+                        className={`w-8 h-8 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                          active ? "v-accent-btn border-transparent" : "v-ghost-btn"
+                        }`}
+                      >
+                        <SectionEmblemIcon icon={ic} className="w-4 h-4" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowNewSectionModal(false)}
-                  className="min-h-[38px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
+                  className="min-h-[36px] px-3 rounded-lg v-ghost-btn text-[11px] cursor-pointer"
                 >
                   {t("cancel")}
                 </button>
                 <button
                   type="submit"
                   disabled={creatingSection}
-                  className="min-h-[38px] px-4 rounded-lg v-accent-btn text-[11.5px] font-semibold cursor-pointer disabled:opacity-50"
+                  className="min-h-[36px] px-4 rounded-lg v-accent-btn text-[11px] font-semibold cursor-pointer disabled:opacity-50"
                 >
                   {creatingSection ? t("saving") : t("createSectionBtn")}
                 </button>
