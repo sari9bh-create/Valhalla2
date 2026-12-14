@@ -22,6 +22,7 @@ export const DEFAULT_USER_PERMISSIONS_CLIENT: UserPermissions = {
 export const DEFAULT_BADGE_DISPLAY_CLIENT: BadgeDisplayConfig = {
   showRankIcon: true,
   showTitle: true,
+  showColoredCard: true,
   showSectionIcons: true,
   showSectionNames: true
 };
@@ -52,6 +53,7 @@ export function normalizeBadgeDisplayClient(
   return {
     showRankIcon: raw?.showRankIcon !== false,
     showTitle: raw?.showTitle !== false,
+    showColoredCard: raw?.showColoredCard !== false,
     showSectionIcons: raw?.showSectionIcons !== false,
     showSectionNames: raw?.showSectionNames !== false
   };
@@ -109,6 +111,10 @@ export function canManageSupervisorsClient(user?: UserPublic | null): boolean {
 export function canChooseMemberStyleClient(user?: UserPublic | null): boolean {
   if (!user || user.enabled === false) return false;
   return isSiteAdminClient(user) || hasFullAccessClient(user) || canManageSupervisorsClient(user);
+}
+
+export function canEditMemberTitleClient(user?: UserPublic | null): boolean {
+  return canChooseMemberStyleClient(user);
 }
 
 export function canRunCheckClient(user?: UserPublic | null): boolean {
@@ -310,37 +316,45 @@ export interface MemberPrivilegeMeta {
   score: number;
   tier: PrivilegeTier;
   colorHex: string;
+  titleColorHex: string;
   rank: MemberRankId;
   tierLabel: Record<DashboardLang, string>;
 }
 
 export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPrivilegeMeta {
   if (!user || user.enabled === false) {
+    const colorHex = normalizeNameColorClient(user?.nameColor) || "#64748B";
     return {
       score: 0,
       tier: "pending",
-      colorHex: normalizeNameColorClient(user?.nameColor) || "#64748B",
+      colorHex,
+      titleColorHex: normalizeNameColorClient(user?.titleColor) || colorHex,
       rank: "award",
       tierLabel: { ar: "متوقف", en: "Disabled", ru: "Отключён" }
     };
   }
   const customColor = normalizeNameColorClient(user.nameColor);
+  const customTitleColor = normalizeNameColorClient(user.titleColor);
 
   if (user.role === "admin") {
+    const colorHex = customColor || "#F59E0B";
     return {
       score: 1000,
       tier: "founder",
-      colorHex: customColor || "#F59E0B",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank: "shield",
       tierLabel: { ar: "المدير الأساسي", en: "Primary Admin", ru: "Главный Админ" }
     };
   }
   if (user.role === "secondary_admin") {
     const rank = normalizeMemberRankClient(user.rank, "secondary_admin", user.permissions, user.assignedSections);
+    const colorHex = customColor || "#F59E0B";
     return {
       score: 800,
       tier: "secondary_admin",
-      colorHex: customColor || "#F59E0B",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank,
       tierLabel: { ar: "أدمن", en: "Admin", ru: "Админ" }
     };
@@ -356,36 +370,44 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
   if (perms.canRunCheck) score += 20;
 
   if (perms.fullAccess) {
+    const colorHex = customColor || "#A855F7";
     return {
       score,
       tier: "full_admin",
-      colorHex: customColor || "#A855F7",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank,
       tierLabel: { ar: "إدارة", en: "Manager", ru: "Управляющий" }
     };
   }
   if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
+    const colorHex = customColor || "#10B981";
     return {
       score,
       tier: "senior_supervisor",
-      colorHex: customColor || "#10B981",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank,
       tierLabel: { ar: "مشرف أول", en: "Senior Supervisor", ru: "Старший модератор" }
     };
   }
   if (secCount >= 1) {
+    const colorHex = customColor || "#0EA5E9";
     return {
       score,
       tier: "supervisor",
-      colorHex: customColor || "#0EA5E9",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank,
       tierLabel: { ar: "مشرف قسم", en: "Section Supervisor", ru: "Модератор раздела" }
     };
   }
+  const colorHex = customColor || "#94A3B8";
   return {
     score: 0,
     tier: "pending",
-    colorHex: customColor || "#94A3B8",
+    colorHex,
+    titleColorHex: customTitleColor || colorHex,
     rank,
     tierLabel: { ar: "عضو", en: "Member", ru: "Участник" }
   };
