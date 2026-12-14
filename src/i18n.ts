@@ -347,7 +347,10 @@ const DICT = {
     auditLogTitle: "سجل الدخول والتحكم الخفي",
     auditLogEmpty: "لا توجد نشاطات مسجلة حتى الآن.",
     clearAuditLogBtn: "تصفير السجل",
-    searchAuditPlaceholder: "ابحث باسم العضو أو الإجراء..."
+    searchAuditPlaceholder: "ابحث باسم العضو أو الإجراء...",
+    accountTabInvite: "إنشاء / دعوة عضو جديد",
+    accountTabEditProfile: "تعديل بياناتي",
+    accountTabTranslationKey: "مفتاح الترجمة"
   },
   en: {
     appName: "Valhalla Alerts Hub",
@@ -635,7 +638,10 @@ const DICT = {
     auditLogTitle: "Stealth Login & Activity Audit Log",
     auditLogEmpty: "No activity recorded yet.",
     clearAuditLogBtn: "Clear Log",
-    searchAuditPlaceholder: "Search by member or action..."
+    searchAuditPlaceholder: "Search by member or action...",
+    accountTabInvite: "Create / Invite Member",
+    accountTabEditProfile: "Edit My Profile",
+    accountTabTranslationKey: "Translation Key"
   },
   ru: {
     appName: "Панель оповещений Valhalla",
@@ -923,7 +929,10 @@ const DICT = {
     auditLogTitle: "Скрытый журнал входов и действий",
     auditLogEmpty: "Записей пока нет.",
     clearAuditLogBtn: "Очистить журнал",
-    searchAuditPlaceholder: "Поиск по имени или действию..."
+    searchAuditPlaceholder: "Поиск по имени или действию...",
+    accountTabInvite: "Создать / пригласить",
+    accountTabEditProfile: "Мои данные",
+    accountTabTranslationKey: "Ключ перевода"
   }
 } as const;
 
