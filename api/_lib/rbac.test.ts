@@ -166,7 +166,7 @@ test("Multi-supervisor section assignment and zero-permission new member restric
   });
 });
 
-test("Admin privacy redacts admin username/email and global/unauthorized translation keys", () => {
+test("Admin privacy redacts admin username/email/permissions and hides all other users emails from supervisors", () => {
   const cfg = {
     ...DEFAULT_CONFIG,
     siteTranslationApiKey: "AIza_GLOBAL_SECRET",
@@ -184,21 +184,29 @@ test("Admin privacy redacts admin username/email and global/unauthorized transla
     users: [primaryAdmin, fullSupervisor, coSupervisor, pendingInvite]
   };
 
-  // Even a full-access member NEVER sees Primary Admin's email/username or global siteTranslationApiKey
+  // Even a full-access member NEVER sees Primary Admin's email/username/permissions or other members' emails
   const fullView = sanitizeConfigForClient(cfg, fullSupervisor);
   const adminRowInFullView = fullView.users.find((u: any) => u.role === "admin");
+  const coRowInFullView = fullView.users.find((u: any) => u.id === coSupervisor.id);
+  const selfRowInFullView = fullView.users.find((u: any) => u.id === fullSupervisor.id);
   assert.equal(adminRowInFullView?.name, "القائد الأعلى");
   assert.equal(adminRowInFullView?.title, "مؤسس التحالف");
   assert.equal(adminRowInFullView?.username, "");
   assert.equal(adminRowInFullView?.email, "");
+  assert.equal(adminRowInFullView?.rank, "shield");
+  assert.deepEqual(adminRowInFullView?.assignedSections, []);
+  assert.equal(adminRowInFullView?.permissions?.fullAccess, false);
+  assert.equal(coRowInFullView?.email, "");
+  assert.equal(selfRowInFullView?.email, "deputy@valhalla.gg");
   assert.equal(fullView.siteTranslationApiKey, "");
   assert.equal(fullView.hasGlobalTranslationKey, true);
 
-  // Co-supervisor sees Arcadia key (assigned), NOT Siege key (unassigned)
+  // Co-supervisor sees Arcadia key (assigned), NOT Siege key (unassigned), and no other user emails
   const coView = sanitizeConfigForClient(cfg, coSupervisor);
   assert.equal(coView.sections.arcadia.translationApiKey, "AIza_ARCADIA_KEY");
   assert.equal(coView.sections.siege.translationApiKey, "");
   assert.equal(coView.sections.siege.hasTranslationApiKey, true);
+  assert.equal(coView.users.find((u: any) => u.id === fullSupervisor.id)?.email, "");
 
   // Primary Admin sees everything
   const adminView = sanitizeConfigForClient(cfg, primaryAdmin);

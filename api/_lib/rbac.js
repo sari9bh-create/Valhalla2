@@ -162,36 +162,86 @@ export function resolveTranslationApiKey(config, sectionId = "") {
   return envKey;
 }
 
+export const VALID_MEMBER_RANKS = [
+  "shield",
+  "shield_check",
+  "shield_plus",
+  "shield_half",
+  "crown",
+  "castle",
+  "key",
+  "flag",
+  "star",
+  "sparkles",
+  "sparkle",
+  "sun",
+  "moon",
+  "gem",
+  "diamond",
+  "award",
+  "medal",
+  "trophy",
+  "swords",
+  "sword",
+  "axe",
+  "flame",
+  "zap",
+  "crosshair",
+  "flower",
+  "rose",
+  "heart",
+  "feather",
+  "leaf",
+  "snowflake",
+  "bird",
+  "rocket"
+];
+
+export function normalizeMemberRank(rawRank, role = "member", permissions = null, assignedSections = []) {
+  if (role === "admin") return "shield";
+  const clean = String(rawRank || "").trim().toLowerCase();
+  if (VALID_MEMBER_RANKS.includes(clean)) return clean;
+  const perms = normalizePermissions(permissions, "member");
+  const secCount = normalizeAssignedSections(assignedSections).length;
+  if (perms.fullAccess) return "crown";
+  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) return "star";
+  if (secCount >= 1) return "flower";
+  return "award";
+}
+
 export function getMemberPrivilegeMeta(user) {
   if (!user) {
     return {
       score: 0,
       tier: "restricted",
-      colorHex: "#64748B"
+      colorHex: "#64748B",
+      rank: "award"
     };
   }
   if (user.role === "admin") {
     return {
       score: 1000,
       tier: "founder",
-      colorHex: "#F59E0B"
+      colorHex: "#F59E0B",
+      rank: "shield"
     };
   }
   const perms = normalizePermissions(user.permissions, user.role);
   const secCount = normalizeAssignedSections(user.assignedSections).length;
+  const rank = normalizeMemberRank(user.rank, "member", perms, user.assignedSections);
   let score = secCount * 10;
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
   if (perms.canInviteUsers) score += 40;
 
   if (perms.fullAccess) {
-    return { score, tier: "full_admin", colorHex: "#A855F7" };
+    return { score, tier: "full_admin", colorHex: "#A855F7", rank };
   }
   if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
-    return { score, tier: "senior_supervisor", colorHex: "#10B981" };
+    return { score, tier: "senior_supervisor", colorHex: "#10B981", rank };
   }
   if (secCount >= 1) {
-    return { score, tier: "supervisor", colorHex: "#38BDF8" };
+    return { score, tier: "supervisor", colorHex: "#38BDF8", rank };
   }
-  return { score: 0, tier: "pending", colorHex: "#94A3B8" };
+  return { score: 0, tier: "pending", colorHex: "#94A3B8", rank };
 }

@@ -7,6 +7,7 @@ import {
   canManageSupervisors,
   hasFullAccess,
   normalizeAssignedSections,
+  normalizeMemberRank,
   normalizePermissions
 } from "./rbac.js";
 import { RIYADH_OFFSET_MS } from "./scheduler.js";
@@ -157,12 +158,15 @@ export function mergeWithDefaults(raw) {
     adminUser.email = mergedAuth.email;
   }
   users = users.map((u) => {
+    const cleanSections = normalizeAssignedSections(u.assignedSections);
+    const cleanPerms = normalizePermissions(u.permissions, u.role);
     const cleanUser = {
       ...u,
       title: typeof u.title === "string" ? u.title : u.role === "admin" ? "القائد الأعلى" : "",
       avatar: typeof u.avatar === "string" ? u.avatar : "",
-      assignedSections: normalizeAssignedSections(u.assignedSections),
-      permissions: normalizePermissions(u.permissions, u.role)
+      rank: normalizeMemberRank(u.rank, u.role, cleanPerms, cleanSections),
+      assignedSections: cleanSections,
+      permissions: cleanPerms
     };
     if (cleanUser.passwordHash && cleanUser.password) {
       delete cleanUser.password;
@@ -271,21 +275,31 @@ export function sanitizeUserPublic(u, viewer = null) {
   const viewerCanManageUsers =
     hasFullAccess(viewer) || canInviteUsers(viewer) || canManageSupervisors(viewer);
 
-  // Strict privacy: Primary Admin's email and username are NEVER exposed to anyone except Primary Admin themselves
-  const hidePrivateContact =
-    (targetRole === "admin" && !viewerIsPrimaryAdmin) ||
-    (!isSelf && !viewerIsPrimaryAdmin && !viewerCanManageUsers);
+  // Strict privacy:
+  // 1) Primary Admin's username, email, and permission breakdown are NEVER exposed to anyone else.
+  // 2) ALL emails are hidden from supervisors/members (only Primary Admin or the user's own profile sees email).
+  const hideAdminRowDetails = targetRole === "admin" && !viewerIsPrimaryAdmin;
+  const hideUsername =
+    hideAdminRowDetails || (!isSelf && !viewerIsPrimaryAdmin && !viewerCanManageUsers);
+  const hideEmail = !isSelf && !viewerIsPrimaryAdmin;
+
+  const normSections = normalizeAssignedSections(u.assignedSections);
+  const normPerms = normalizePermissions(u.permissions, targetRole);
+  const resolvedRank = normalizeMemberRank(u.rank, targetRole, normPerms, normSections);
 
   return {
     id: u.id,
     role: targetRole,
     name: u.name || u.username,
     title: typeof u.title === "string" ? u.title : targetRole === "admin" ? "القائد الأعلى" : "",
-    username: hidePrivateContact ? "" : u.username || "",
-    email: hidePrivateContact ? "" : u.email || "",
+    username: hideUsername ? "" : u.username || "",
+    email: hideEmail || hideAdminRowDetails ? "" : u.email || "",
     avatar: typeof u.avatar === "string" ? u.avatar : "",
-    assignedSections: normalizeAssignedSections(u.assignedSections),
-    permissions: normalizePermissions(u.permissions, targetRole),
+    rank: resolvedRank,
+    assignedSections: hideAdminRowDetails ? [] : normSections,
+    permissions: hideAdminRowDetails
+      ? { fullAccess: false, canInviteUsers: false, canManageSupervisors: false }
+      : normPerms,
     enabled: u.enabled !== false,
     createdAt: u.createdAt || null,
     updatedAt: u.updatedAt || null
