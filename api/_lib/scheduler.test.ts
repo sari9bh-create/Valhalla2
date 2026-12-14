@@ -306,9 +306,8 @@ test("Multi-user auth supports username or email login and hides personal users 
   const memberView = sanitizeConfigForClient(multiConfig, multiConfig.users[1]);
   assert.equal(Array.isArray(memberView.users), true);
   const adminEntryInMemberView = memberView.users.find((u: any) => u.role === "admin");
-  assert.equal(adminEntryInMemberView?.username, "");
-  assert.equal(adminEntryInMemberView?.email, "");
-  assert.equal(adminEntryInMemberView?.name, multiConfig.users[0].name);
+  assert.equal(adminEntryInMemberView, undefined);
+  assert.equal(memberView.users.length, 1);
   assert.equal(memberView.currentUser?.username, "member1");
 
   assert.equal(isValidDiscordWebhookUrl("https://discord.com/api/webhooks/123/abc").valid, true);

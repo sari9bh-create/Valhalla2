@@ -6,9 +6,15 @@ import {
   canManageSection,
   canManageSupervisors,
   hasFullAccess,
+  isPrimaryAdmin,
+  isRedHatIdentity,
+  isSiteAdmin,
   normalizeAssignedSections,
+  normalizeBadgeDisplay,
   normalizeMemberRank,
-  normalizePermissions
+  normalizeNameColor,
+  normalizePermissions,
+  resolveTranslationApiKey
 } from "./rbac.js";
 import { RIYADH_OFFSET_MS } from "./scheduler.js";
 
@@ -158,13 +164,20 @@ export function mergeWithDefaults(raw) {
     adminUser.email = mergedAuth.email;
   }
   users = users.map((u) => {
+    let targetRole = u.role === "admin" ? "admin" : u.role === "secondary_admin" ? "secondary_admin" : "member";
+    if (targetRole === "member" && isRedHatIdentity(u) && !u.secondaryAdminOptOut) {
+      targetRole = "secondary_admin";
+    }
     const cleanSections = normalizeAssignedSections(u.assignedSections);
-    const cleanPerms = normalizePermissions(u.permissions, u.role);
+    const cleanPerms = normalizePermissions(u.permissions, targetRole);
     const cleanUser = {
       ...u,
-      title: typeof u.title === "string" ? u.title : u.role === "admin" ? "القائد الأعلى" : "",
+      role: targetRole,
+      title: typeof u.title === "string" ? u.title : targetRole === "admin" ? "القائد الأعلى" : "",
       avatar: typeof u.avatar === "string" ? u.avatar : "",
-      rank: normalizeMemberRank(u.rank, u.role, cleanPerms, cleanSections),
+      nameColor: normalizeNameColor(u.nameColor),
+      badgeDisplay: normalizeBadgeDisplay(u.badgeDisplay),
+      rank: normalizeMemberRank(u.rank, targetRole, cleanPerms, cleanSections),
       assignedSections: cleanSections,
       permissions: cleanPerms
     };
@@ -259,7 +272,9 @@ export function mergeWithDefaults(raw) {
     allianceHeart: mergedHeart,
     gollionMessages,
     weeklyMessages,
-    sentLog: raw.sentLog && typeof raw.sentLog === "object" ? raw.sentLog : {}
+    sentLog: raw.sentLog && typeof raw.sentLog === "object" ? raw.sentLog : {},
+    auditLog: Array.isArray(raw.auditLog) ? raw.auditLog.slice(0, 250) : [],
+    siteSnapshot: raw.siteSnapshot && typeof raw.siteSnapshot === "object" ? raw.siteSnapshot : null
   };
 
   // Strictly remove legacy gollionStart ISO timestamp
@@ -269,14 +284,18 @@ export function mergeWithDefaults(raw) {
 
 export function sanitizeUserPublic(u, viewer = null) {
   if (!u) return null;
-  const targetRole = u.role === "admin" ? "admin" : "member";
+  const targetRole =
+    u.role === "admin" ? "admin" : u.role === "secondary_admin" ? "secondary_admin" : "member";
   const isSelf = Boolean(viewer && viewer.id === u.id);
-  const viewerIsPrimaryAdmin = viewer?.role === "admin";
+  const viewerIsPrimaryAdmin = isPrimaryAdmin(viewer);
   const viewerCanManageUsers =
-    hasFullAccess(viewer) || canInviteUsers(viewer) || canManageSupervisors(viewer);
+    isSiteAdmin(viewer) ||
+    hasFullAccess(viewer) ||
+    canInviteUsers(viewer) ||
+    canManageSupervisors(viewer);
 
-  // Strict privacy:
-  // 1) Primary Admin's username, email, and permission breakdown are NEVER exposed to anyone else.
+  // Strict privacy & stealth rules:
+  // 1) Primary Admin details are hidden from anyone else (and Primary Admin rows are omitted completely in sanitizeConfigForClient).
   // 2) ALL emails are hidden from supervisors/members (only Primary Admin or the user's own profile sees email).
   const hideAdminRowDetails = targetRole === "admin" && !viewerIsPrimaryAdmin;
   const hideUsername =
@@ -295,10 +314,12 @@ export function sanitizeUserPublic(u, viewer = null) {
     username: hideUsername ? "" : u.username || "",
     email: hideEmail || hideAdminRowDetails ? "" : u.email || "",
     avatar: typeof u.avatar === "string" ? u.avatar : "",
+    nameColor: normalizeNameColor(u.nameColor),
+    badgeDisplay: normalizeBadgeDisplay(u.badgeDisplay),
     rank: resolvedRank,
     assignedSections: hideAdminRowDetails ? [] : normSections,
     permissions: hideAdminRowDetails
-      ? { fullAccess: false, canInviteUsers: false, canManageSupervisors: false }
+      ? { fullAccess: false, canInviteUsers: false, canManageSupervisors: false, canRunCheck: false }
       : normPerms,
     enabled: u.enabled !== false,
     createdAt: u.createdAt || null,
@@ -312,14 +333,15 @@ export function sanitizeUserPublic(u, viewer = null) {
  */
 export function sanitizeConfigForClient(config, currentUser = null) {
   const safe = clone(config);
-  const role = currentUser?.role === "admin" ? "admin" : "member";
+  const viewerIsPrimary = isPrimaryAdmin(currentUser);
+  const viewerIsSiteAdmin = isSiteAdmin(currentUser);
 
   // Never expose passwords or hashes to any client
   delete safe.auth;
 
-  // Global translation key: only Admin can read/edit the raw key string
-  safe.hasGlobalTranslationKey = Boolean(String(config?.siteTranslationApiKey || "").trim());
-  if (role !== "admin") {
+  // Global translation key: visible/editable by Primary Admin & Secondary Admin; fallback availability visible to all supervisors
+  safe.hasGlobalTranslationKey = Boolean(resolveTranslationApiKey(config, ""));
+  if (!viewerIsSiteAdmin) {
     safe.siteTranslationApiKey = "";
   }
 
@@ -336,10 +358,28 @@ export function sanitizeConfigForClient(config, currentUser = null) {
   }
   safe.sections = nextSections;
 
-  // Member directory visible for role/avatar/privilege badges, with strict Admin privacy redaction
-  safe.users = (Array.isArray(safe.users) ? safe.users : []).map((u) =>
-    sanitizeUserPublic(u, currentUser)
-  );
+  // STEALTH PRIMARY ADMIN GUARANTEE:
+  // Any non-primary-admin viewer (including Secondary Admin "Redhat" & all supervisors)
+  // NEVER sees the Primary Admin user in the members directory!
+  const rawUsers = Array.isArray(safe.users) ? safe.users : [];
+  const visibleUsers = viewerIsPrimary ? rawUsers : rawUsers.filter((u) => u && u.role !== "admin");
+  safe.users = visibleUsers.map((u) => sanitizeUserPublic(u, currentUser));
+
+  // STEALTH LOG & SNAPSHOT GUARANTEE:
+  // Only Primary Admin sees auditLog and siteSnapshotMeta!
+  delete safe.siteSnapshot;
+  if (viewerIsPrimary) {
+    safe.auditLog = Array.isArray(config.auditLog) ? config.auditLog : [];
+    safe.siteSnapshotMeta = config.siteSnapshot
+      ? {
+          savedAt: config.siteSnapshot.savedAt || null,
+          savedBy: config.siteSnapshot.savedBy || ""
+        }
+      : null;
+  } else {
+    delete safe.auditLog;
+    delete safe.siteSnapshotMeta;
+  }
 
   const adminRecord = (config.users || []).find((u) => u.role === "admin");
   const isDefaultAdminCreds =
@@ -350,7 +390,7 @@ export function sanitizeConfigForClient(config, currentUser = null) {
     currentUser: sanitizeUserPublic(currentUser, currentUser),
     auth: {
       username: currentUser?.username || "",
-      isDefaultCredentials: role === "admin" ? isDefaultAdminCreds : false
+      isDefaultCredentials: viewerIsPrimary ? isDefaultAdminCreds : false
     }
   };
 }

@@ -1,23 +1,60 @@
 export const DEFAULT_USER_PERMISSIONS = {
   fullAccess: false,
   canInviteUsers: false,
-  canManageSupervisors: false
+  canManageSupervisors: false,
+  canRunCheck: false
 };
 
+export const DEFAULT_BADGE_DISPLAY = {
+  showRankIcon: true,
+  showTitle: true,
+  showSectionIcons: true,
+  showSectionNames: true
+};
+
+export function isPrimaryAdmin(user) {
+  return Boolean(user && user.role === "admin");
+}
+
+export function isSecondaryAdmin(user) {
+  return Boolean(user && user.role === "secondary_admin");
+}
+
+export function isSiteAdmin(user) {
+  return isPrimaryAdmin(user) || isSecondaryAdmin(user);
+}
+
 export function normalizePermissions(rawPermissions, role = "member") {
-  if (role === "admin") {
+  if (role === "admin" || role === "secondary_admin") {
     return {
       fullAccess: true,
       canInviteUsers: true,
-      canManageSupervisors: true
+      canManageSupervisors: true,
+      canRunCheck: true
     };
   }
   const p = rawPermissions && typeof rawPermissions === "object" ? rawPermissions : {};
   return {
     fullAccess: Boolean(p.fullAccess),
     canInviteUsers: Boolean(p.canInviteUsers),
-    canManageSupervisors: Boolean(p.canManageSupervisors)
+    canManageSupervisors: Boolean(p.canManageSupervisors),
+    canRunCheck: Boolean(p.canRunCheck)
   };
+}
+
+export function normalizeBadgeDisplay(rawDisplay) {
+  const d = rawDisplay && typeof rawDisplay === "object" ? rawDisplay : {};
+  return {
+    showRankIcon: d.showRankIcon !== false,
+    showTitle: d.showTitle !== false,
+    showSectionIcons: d.showSectionIcons !== false,
+    showSectionNames: d.showSectionNames !== false
+  };
+}
+
+export function normalizeNameColor(rawColor) {
+  const clean = String(rawColor || "").trim().toUpperCase();
+  return /^#[0-9A-F]{6}$/.test(clean) ? clean : "";
 }
 
 export function normalizeAssignedSections(rawSections) {
@@ -34,13 +71,9 @@ export function normalizeAssignedSections(rawSections) {
   return out;
 }
 
-export function isPrimaryAdmin(user) {
-  return Boolean(user && user.role === "admin");
-}
-
 export function hasFullAccess(user) {
   if (!user || user.enabled === false) return false;
-  if (isPrimaryAdmin(user)) return true;
+  if (isSiteAdmin(user)) return true;
   return Boolean(user.permissions?.fullAccess);
 }
 
@@ -54,6 +87,21 @@ export function canManageSupervisors(user) {
   if (!user || user.enabled === false) return false;
   if (hasFullAccess(user)) return true;
   return Boolean(user.permissions?.canManageSupervisors);
+}
+
+export function canChooseMemberStyle(user) {
+  if (!user || user.enabled === false) return false;
+  return isSiteAdmin(user) || hasFullAccess(user) || canManageSupervisors(user);
+}
+
+export function canRunCheck(user) {
+  if (!user || user.enabled === false) return false;
+  if (isSiteAdmin(user)) return true;
+  const isSupervisorUser =
+    hasFullAccess(user) ||
+    canManageSupervisors(user) ||
+    normalizeAssignedSections(user.assignedSections).length > 0;
+  return isSupervisorUser && Boolean(user.permissions?.canRunCheck);
 }
 
 export function canViewMembersDirectory(user) {
@@ -95,9 +143,10 @@ export function countMessagesInSection(config, sectionId) {
 
 /**
  * Strict section deletion rules:
- * - Sections containing any messages can ONLY be deleted by primary admin.
- * - Sections created by admin (or built-in defaults) CANNOT be deleted by anyone except primary admin.
- * - Sections created by a member (createdBy === user.id) can be deleted by that creator ONLY when empty of messages, and can always be deleted by primary admin.
+ * - Primary Admin & Secondary Admin can delete sections (wait: Primary Admin sections are protected from regular members; Secondary Admin controls the site).
+ * - Sections containing any messages cannot be deleted by regular members/supervisors.
+ * - Sections created by Admin ("admin") cannot be deleted by regular members/supervisors.
+ * - Empty sections created by a member can be deleted by that creator.
  */
 export function evaluateSectionDeletePermission(user, section, config) {
   if (!user || user.enabled === false) {
@@ -114,17 +163,21 @@ export function evaluateSectionDeletePermission(user, section, config) {
     return { allowed: true, reason: null };
   }
 
+  if (isSecondaryAdmin(user) && creator !== "admin") {
+    return { allowed: true, reason: null };
+  }
+
   if (creator === "admin") {
     return {
       allowed: false,
-      reason: "الأقسام التي أنشأها المدير (Admin) محمية ولا يمكن لأي عضو حذفها."
+      reason: "الأقسام التي أنشأها المدير الأساسي محمية ولا يمكن حذفها."
     };
   }
 
   if (msgCount > 0) {
     return {
       allowed: false,
-      reason: "لا يمكن حذف قسم يحتوي على رسائل إلا من قبل المدير (Admin) فقط."
+      reason: "لا يمكن حذف قسم يحتوي على رسائل إلا من قبل المدير فقط."
     };
   }
 
@@ -201,6 +254,7 @@ export function normalizeMemberRank(rawRank, role = "member", permissions = null
   if (role === "admin") return "shield";
   const clean = String(rawRank || "").trim().toLowerCase();
   if (VALID_MEMBER_RANKS.includes(clean)) return clean;
+  if (role === "secondary_admin") return "crown";
   const perms = normalizePermissions(permissions, "member");
   const secCount = normalizeAssignedSections(assignedSections).length;
   if (perms.fullAccess) return "crown";
@@ -218,14 +272,26 @@ export function getMemberPrivilegeMeta(user) {
       rank: "award"
     };
   }
+  const customColor = normalizeNameColor(user.nameColor);
+
   if (user.role === "admin") {
     return {
       score: 1000,
       tier: "founder",
-      colorHex: "#F59E0B",
+      colorHex: customColor || "#F59E0B",
       rank: "shield"
     };
   }
+  if (user.role === "secondary_admin") {
+    const rank = normalizeMemberRank(user.rank, "secondary_admin", user.permissions, user.assignedSections);
+    return {
+      score: 800,
+      tier: "secondary_admin",
+      colorHex: customColor || "#F59E0B",
+      rank
+    };
+  }
+
   const perms = normalizePermissions(user.permissions, user.role);
   const secCount = normalizeAssignedSections(user.assignedSections).length;
   const rank = normalizeMemberRank(user.rank, "member", perms, user.assignedSections);
@@ -233,15 +299,129 @@ export function getMemberPrivilegeMeta(user) {
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
   if (perms.canInviteUsers) score += 40;
+  if (perms.canRunCheck) score += 20;
 
   if (perms.fullAccess) {
-    return { score, tier: "full_admin", colorHex: "#A855F7", rank };
+    return { score, tier: "full_admin", colorHex: customColor || "#A855F7", rank };
   }
   if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
-    return { score, tier: "senior_supervisor", colorHex: "#10B981", rank };
+    return { score, tier: "senior_supervisor", colorHex: customColor || "#10B981", rank };
   }
   if (secCount >= 1) {
-    return { score, tier: "supervisor", colorHex: "#38BDF8", rank };
+    return { score, tier: "supervisor", colorHex: customColor || "#38BDF8", rank };
   }
-  return { score: 0, tier: "pending", colorHex: "#94A3B8", rank };
+  return { score: 0, tier: "pending", colorHex: customColor || "#94A3B8", rank };
+}
+
+export function isRedHatIdentity(user) {
+  if (!user || user.role === "admin") return false;
+  const uname = String(user.username || "").trim().toLowerCase().replace(/\s+/g, "");
+  const dname = String(user.name || "").trim().toLowerCase().replace(/\s+/g, "");
+  return uname === "redhat" || dname === "redhat";
+}
+
+export function formatRiyadhAuditTime(date = new Date()) {
+  try {
+    const d = date instanceof Date ? date : new Date(date);
+    return new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Riyadh",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: true
+    }).format(d);
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
+export function appendAuditLogEntry(existingLog, { actor, action, details = "" }) {
+  const now = new Date();
+  const entry = {
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: now.toISOString(),
+    riyadhTime: formatRiyadhAuditTime(now),
+    actorId: actor?.id || "system",
+    actorName: actor?.name || actor?.username || "النظام",
+    actorUsername: actor?.username || "",
+    actorRole: actor?.role || "member",
+    action: String(action || "event"),
+    details: String(details || "").slice(0, 500)
+  };
+  const arr = Array.isArray(existingLog) ? existingLog : [];
+  return [entry, ...arr].slice(0, 250);
+}
+
+export function summarizeConfigChanges(prevConfig, nextConfig) {
+  if (!prevConfig || !nextConfig) return "حفظ إعدادات الموقع";
+  const parts = [];
+
+  const prevSecs = prevConfig.sections || {};
+  const nextSecs = nextConfig.sections || {};
+  const addedSecs = Object.keys(nextSecs).filter((k) => !(k in prevSecs));
+  const deletedSecs = Object.keys(prevSecs).filter((k) => !(k in nextSecs));
+  const modifiedSecs = Object.keys(nextSecs).filter((k) => {
+    if (!(k in prevSecs)) return false;
+    const a = prevSecs[k];
+    const b = nextSecs[k];
+    return (
+      a.name !== b.name ||
+      a.title !== b.title ||
+      a.color !== b.color ||
+      a.icon !== b.icon ||
+      Boolean(a.enabled) !== Boolean(b.enabled) ||
+      (a.translationApiKey || "") !== (b.translationApiKey || "") ||
+      (a.thumbnail || "") !== (b.thumbnail || "") ||
+      (a.image || "") !== (b.image || "")
+    );
+  });
+
+  if (addedSecs.length) parts.push(`إضافة قسم (${addedSecs.map((k) => nextSecs[k]?.name || k).join("، ")})`);
+  if (deletedSecs.length) parts.push(`حذف قسم (${deletedSecs.map((k) => prevSecs[k]?.name || k).join("، ")})`);
+  if (modifiedSecs.length) parts.push(`تعديل قسم (${modifiedSecs.map((k) => nextSecs[k]?.name || k).join("، ")})`);
+
+  const prevW = Array.isArray(prevConfig.weeklyMessages) ? prevConfig.weeklyMessages : [];
+  const nextW = Array.isArray(nextConfig.weeklyMessages) ? nextConfig.weeklyMessages : [];
+  const prevG = Array.isArray(prevConfig.gollionMessages) ? prevConfig.gollionMessages : [];
+  const nextG = Array.isArray(nextConfig.gollionMessages) ? nextConfig.gollionMessages : [];
+  const allPrevMsgs = new Map([...prevW, ...prevG].map((m) => [m.id, m]));
+  const allNextMsgs = new Map([...nextW, ...nextG].map((m) => [m.id, m]));
+
+  const addedMsgs = [...allNextMsgs.values()].filter((m) => !allPrevMsgs.has(m.id));
+  const deletedMsgs = [...allPrevMsgs.values()].filter((m) => !allNextMsgs.has(m.id));
+  const editedMsgs = [...allNextMsgs.values()].filter((m) => {
+    const oldM = allPrevMsgs.get(m.id);
+    if (!oldM) return false;
+    return (
+      oldM.taskName !== m.taskName ||
+      oldM.text !== m.text ||
+      Boolean(oldM.enabled) !== Boolean(m.enabled) ||
+      oldM.color !== m.color ||
+      JSON.stringify(oldM.times) !== JSON.stringify(m.times) ||
+      JSON.stringify(oldM.days) !== JSON.stringify(m.days)
+    );
+  });
+
+  if (addedMsgs.length) parts.push(`إضافة رسالة (${addedMsgs.map((m) => m.taskName).slice(0, 3).join("، ")})`);
+  if (deletedMsgs.length) parts.push(`حذف رسالة (${deletedMsgs.map((m) => m.taskName).slice(0, 3).join("، ")})`);
+  if (editedMsgs.length) parts.push(`تعديل رسالة (${editedMsgs.map((m) => m.taskName).slice(0, 3).join("، ")})`);
+
+  const prevCh = Array.isArray(prevConfig.channels) ? prevConfig.channels : [];
+  const nextCh = Array.isArray(nextConfig.channels) ? nextConfig.channels : [];
+  if (JSON.stringify(prevCh) !== JSON.stringify(nextCh)) {
+    parts.push("تحديث قنوات ديسكورد / الويب هوك");
+  }
+
+  if ((prevConfig.siteTranslationApiKey || "") !== (nextConfig.siteTranslationApiKey || "")) {
+    parts.push("تغيير مفتاح الترجمة الأساسي للموقع");
+  }
+
+  if (JSON.stringify(prevConfig.allianceHeart) !== JSON.stringify(nextConfig.allianceHeart)) {
+    parts.push("تعديل بيانات قرعة قلب التحالف");
+  }
+
+  return parts.length > 0 ? parts.join(" · ") : "تحديث إعدادات في لوحة التحكم";
 }
