@@ -1,11 +1,13 @@
 import {
   AppConfig,
+  BadgeDisplayConfig,
   DashboardLang,
   MemberRankId,
   SectionConfig,
   SectionIconId,
   UserPermissions,
-  UserPublic
+  UserPublic,
+  UserRole
 } from "../types";
 
 export const ALLIANCE_LOGO_PATH = "/assets/aistudio/Picsart_26-11-12_19-04-25-252_e2817f95.png";
@@ -13,25 +15,51 @@ export const ALLIANCE_LOGO_PATH = "/assets/aistudio/Picsart_26-11-12_19-04-25-25
 export const DEFAULT_USER_PERMISSIONS_CLIENT: UserPermissions = {
   fullAccess: false,
   canInviteUsers: false,
-  canManageSupervisors: false
+  canManageSupervisors: false,
+  canRunCheck: false
+};
+
+export const DEFAULT_BADGE_DISPLAY_CLIENT: BadgeDisplayConfig = {
+  showRankIcon: true,
+  showTitle: true,
+  showSectionIcons: true,
+  showSectionNames: true
 };
 
 export function normalizePermissionsClient(
   raw?: Partial<UserPermissions> | null,
-  role: "admin" | "member" = "member"
+  role: UserRole = "member"
 ): UserPermissions {
-  if (role === "admin") {
+  if (role === "admin" || role === "secondary_admin") {
     return {
       fullAccess: true,
       canInviteUsers: true,
-      canManageSupervisors: true
+      canManageSupervisors: true,
+      canRunCheck: true
     };
   }
   return {
     fullAccess: Boolean(raw?.fullAccess),
     canInviteUsers: Boolean(raw?.canInviteUsers),
-    canManageSupervisors: Boolean(raw?.canManageSupervisors)
+    canManageSupervisors: Boolean(raw?.canManageSupervisors),
+    canRunCheck: Boolean(raw?.canRunCheck)
   };
+}
+
+export function normalizeBadgeDisplayClient(
+  raw?: Partial<BadgeDisplayConfig> | null
+): BadgeDisplayConfig {
+  return {
+    showRankIcon: raw?.showRankIcon !== false,
+    showTitle: raw?.showTitle !== false,
+    showSectionIcons: raw?.showSectionIcons !== false,
+    showSectionNames: raw?.showSectionNames !== false
+  };
+}
+
+export function normalizeNameColorClient(raw?: string | null): string {
+  const clean = String(raw || "").trim().toUpperCase();
+  return /^#[0-9A-F]{6}$/.test(clean) ? clean : "";
 }
 
 export function normalizeAssignedSectionsClient(raw?: string[] | null): string[] {
@@ -52,9 +80,17 @@ export function isPrimaryAdminClient(user?: UserPublic | null): boolean {
   return Boolean(user && user.role === "admin");
 }
 
+export function isSecondaryAdminClient(user?: UserPublic | null): boolean {
+  return Boolean(user && user.role === "secondary_admin");
+}
+
+export function isSiteAdminClient(user?: UserPublic | null): boolean {
+  return isPrimaryAdminClient(user) || isSecondaryAdminClient(user);
+}
+
 export function hasFullAccessClient(user?: UserPublic | null): boolean {
   if (!user || user.enabled === false) return false;
-  if (isPrimaryAdminClient(user)) return true;
+  if (isSiteAdminClient(user)) return true;
   return Boolean(user.permissions?.fullAccess);
 }
 
@@ -68,6 +104,21 @@ export function canManageSupervisorsClient(user?: UserPublic | null): boolean {
   if (!user || user.enabled === false) return false;
   if (hasFullAccessClient(user)) return true;
   return Boolean(user.permissions?.canManageSupervisors);
+}
+
+export function canChooseMemberStyleClient(user?: UserPublic | null): boolean {
+  if (!user || user.enabled === false) return false;
+  return isSiteAdminClient(user) || hasFullAccessClient(user) || canManageSupervisorsClient(user);
+}
+
+export function canRunCheckClient(user?: UserPublic | null): boolean {
+  if (!user || user.enabled === false) return false;
+  if (isSiteAdminClient(user)) return true;
+  const isSupervisorUser =
+    hasFullAccessClient(user) ||
+    canManageSupervisorsClient(user) ||
+    normalizeAssignedSectionsClient(user.assignedSections).length > 0;
+  return isSupervisorUser && Boolean(user.permissions?.canRunCheck);
 }
 
 export function canManageSectionClient(
@@ -128,15 +179,19 @@ export function canDeleteSectionClient(
   const creator = String(section.createdBy || "admin");
   const msgCount = countMessagesInSectionClient(config, section.id);
 
+  if (isSecondaryAdminClient(user) && creator !== "admin") {
+    return { allowed: true, reason: null };
+  }
+
   if (creator === "admin") {
     return {
       allowed: false,
       reason:
         lang === "en"
-          ? "Sections created by Admin cannot be deleted by members."
+          ? "Sections created by Primary Admin cannot be deleted."
           : lang === "ru"
-          ? "Разделы, созданные админом, нельзя удалить."
-          : "الأقسام التي أنشأها الـ Admin محمية ولا يمكن لأي عضو حذفها."
+          ? "Разделы, созданные Главным Админом, защищены."
+          : "الأقسام التي أنشأها المدير الأساسي محمية ولا يمكن حذفها."
     };
   }
 
@@ -148,7 +203,7 @@ export function canDeleteSectionClient(
           ? "Sections with messages can only be deleted by Admin."
           : lang === "ru"
           ? "Разделы с сообщениями может удалить только админ."
-          : "لا يمكن حذف قسم يحتوي على رسائل إلا من قبل الـ Admin فقط."
+          : "لا يمكن حذف قسم يحتوي على رسائل إلا من قبل المدير فقط."
     };
   }
 
@@ -169,6 +224,7 @@ export function canDeleteSectionClient(
 
 export type PrivilegeTier =
   | "founder"
+  | "secondary_admin"
   | "full_admin"
   | "senior_supervisor"
   | "supervisor"
@@ -176,7 +232,7 @@ export type PrivilegeTier =
 
 export function normalizeMemberRankClient(
   rawRank?: string | null,
-  role: "admin" | "member" = "member",
+  role: UserRole = "member",
   permissions?: Partial<UserPermissions> | null,
   assignedSections?: string[] | null
 ): MemberRankId {
@@ -217,6 +273,7 @@ export function normalizeMemberRankClient(
   ];
   const clean = String(rawRank || "").trim().toLowerCase() as MemberRankId;
   if (valid.includes(clean)) return clean;
+  if (role === "secondary_admin") return "crown";
   const perms = normalizePermissionsClient(permissions, "member");
   const secCount = normalizeAssignedSectionsClient(assignedSections).length;
   if (perms.fullAccess) return "crown";
@@ -262,20 +319,33 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
     return {
       score: 0,
       tier: "pending",
-      colorHex: "#64748B",
+      colorHex: normalizeNameColorClient(user?.nameColor) || "#64748B",
       rank: "award",
-      tierLabel: { ar: "بدون صلاحيات", en: "No Access", ru: "Без прав" }
+      tierLabel: { ar: "متوقف", en: "Disabled", ru: "Отключён" }
     };
   }
+  const customColor = normalizeNameColorClient(user.nameColor);
+
   if (user.role === "admin") {
     return {
       score: 1000,
       tier: "founder",
-      colorHex: "#F59E0B",
+      colorHex: customColor || "#F59E0B",
       rank: "shield",
       tierLabel: { ar: "المدير الأساسي", en: "Primary Admin", ru: "Главный Админ" }
     };
   }
+  if (user.role === "secondary_admin") {
+    const rank = normalizeMemberRankClient(user.rank, "secondary_admin", user.permissions, user.assignedSections);
+    return {
+      score: 800,
+      tier: "secondary_admin",
+      colorHex: customColor || "#F59E0B",
+      rank,
+      tierLabel: { ar: "أدمن", en: "Admin", ru: "Админ" }
+    };
+  }
+
   const perms = normalizePermissionsClient(user.permissions, "member");
   const secCount = normalizeAssignedSectionsClient(user.assignedSections).length;
   const rank = normalizeMemberRankClient(user.rank, "member", perms, user.assignedSections);
@@ -283,21 +353,22 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
   if (perms.canInviteUsers) score += 40;
+  if (perms.canRunCheck) score += 20;
 
   if (perms.fullAccess) {
     return {
       score,
       tier: "full_admin",
-      colorHex: "#A855F7",
+      colorHex: customColor || "#A855F7",
       rank,
-      tierLabel: { ar: "صلاحيات كاملة", en: "Full Access", ru: "Полные права" }
+      tierLabel: { ar: "إدارة", en: "Manager", ru: "Управляющий" }
     };
   }
   if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
     return {
       score,
       tier: "senior_supervisor",
-      colorHex: "#10B981",
+      colorHex: customColor || "#10B981",
       rank,
       tierLabel: { ar: "مشرف أول", en: "Senior Supervisor", ru: "Старший модератор" }
     };
@@ -306,7 +377,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
     return {
       score,
       tier: "supervisor",
-      colorHex: "#0EA5E9",
+      colorHex: customColor || "#0EA5E9",
       rank,
       tierLabel: { ar: "مشرف قسم", en: "Section Supervisor", ru: "Модератор раздела" }
     };
@@ -314,8 +385,8 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
   return {
     score: 0,
     tier: "pending",
-    colorHex: "#94A3B8",
+    colorHex: customColor || "#94A3B8",
     rank,
-    tierLabel: { ar: "عضو جديد (بدون صلاحيات)", en: "Pending (0 Access)", ru: "Новый (0 прав)" }
+    tierLabel: { ar: "عضو", en: "Member", ru: "Участник" }
   };
 }
