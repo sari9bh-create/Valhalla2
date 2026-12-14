@@ -246,41 +246,43 @@
   background: var(--scroll-thumb-hover);
 }
 
-@keyframes v-gleam-sweep {
+@keyframes v-title-text-shimmer {
   0% {
-    transform: translateX(-150%) skewX(-22deg);
+    background-position: 160% center;
   }
   55%,
   100% {
-    transform: translateX(260%) skewX(-22deg);
+    background-position: -60% center;
   }
 }
 
 .v-title-shimmer {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  overflow: hidden;
-  isolation: isolate;
+  display: inline-block;
+  color: var(--title-color, currentColor);
+  background-image: linear-gradient(
+    110deg,
+    var(--title-color, currentColor) 0%,
+    var(--title-color, currentColor) 36%,
+    color-mix(in srgb, var(--title-color, currentColor) 42%, #ffffff) 50%,
+    var(--title-color, currentColor) 64%,
+    var(--title-color, currentColor) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 160% center;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: v-title-text-shimmer 2.4s ease-in-out infinite;
 }
 
-.v-title-shimmer::after {
-  content: "";
-  position: absolute;
-  top: -2px;
-  bottom: -2px;
-  left: 0;
-  width: 52%;
-  background: linear-gradient(
-    105deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.14) 32%,
-    rgba(255, 255, 255, 0.78) 50%,
-    rgba(255, 255, 255, 0.14) 68%,
-    transparent 100%
+html[data-theme="dark"] .v-title-shimmer {
+  background-image: linear-gradient(
+    110deg,
+    var(--title-color, currentColor) 0%,
+    var(--title-color, currentColor) 36%,
+    #ffffff 50%,
+    var(--title-color, currentColor) 64%,
+    var(--title-color, currentColor) 100%
   );
-  animation: v-gleam-sweep 2.6s ease-in-out infinite;
-  pointer-events: none;
 }
 
