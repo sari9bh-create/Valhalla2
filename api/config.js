@@ -44,6 +44,7 @@ import {
   hasFullAccess,
   isPrimaryAdmin,
   normalizeAssignedSections,
+  normalizeMemberRank,
   normalizePermissions,
   resolveTranslationApiKey
 } from "./_lib/rbac.js";
@@ -481,12 +482,21 @@ export default async function handler(req, res) {
     if (action === "update_credentials" || action === "update_profile") {
       const currentPassword = String(body?.currentPassword || "");
       const newUsername = String(body?.newUsername || currentUser.username).trim();
-      const newEmail = String(body?.newEmail || currentUser.email || "").trim().toLowerCase();
+      const newEmail =
+        body?.newEmail !== undefined
+          ? String(body.newEmail || "").trim().toLowerCase()
+          : String(currentUser.email || "").trim().toLowerCase();
       const newName = String(body?.newName || currentUser.name || "").trim();
       const newTitle =
         body?.newTitle !== undefined ? String(body.newTitle).trim() : currentUser.title || "";
       const newAvatar =
         body?.newAvatar !== undefined ? String(body.newAvatar).trim() : currentUser.avatar || "";
+      const newRank =
+        currentUser.role === "admin"
+          ? "shield"
+          : body?.newRank !== undefined
+          ? normalizeMemberRank(body.newRank, "member", currentUser.permissions, currentUser.assignedSections)
+          : normalizeMemberRank(currentUser.rank, "member", currentUser.permissions, currentUser.assignedSections);
       const newPassword = String(body?.newPassword || "");
 
       if (!verifyPassword(currentPassword, currentUser)) {
@@ -498,8 +508,8 @@ export default async function handler(req, res) {
       if (newUsername.length < 2) {
         return sendJson(res, 400, { ok: false, error: "اسم المستخدم يجب أن يكون حرفين على الأقل." });
       }
-      if (!newEmail || !newEmail.includes("@")) {
-        return sendJson(res, 400, { ok: false, error: "يرجى إدخال بريد إلكتروني صالح." });
+      if (newEmail && !newEmail.includes("@")) {
+        return sendJson(res, 400, { ok: false, error: "يرجى إدخال بريد إلكتروني صالح أو تركه فارغاً." });
       }
       if (newPassword && newPassword.length < 3) {
         return sendJson(res, 400, { ok: false, error: "كلمة المرور الجديدة يجب أن تكون 3 أحرف على الأقل." });
@@ -515,12 +525,11 @@ export default async function handler(req, res) {
         });
       }
 
-      // Check username/email uniqueness across other users
       const conflict = (config.users || []).find(
         (u) =>
           u.id !== currentUser.id &&
           (String(u.username || "").toLowerCase() === newUsername.toLowerCase() ||
-            String(u.email || "").toLowerCase() === newEmail.toLowerCase())
+            (newEmail !== "" && String(u.email || "").toLowerCase() === newEmail))
       );
       if (conflict) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مستخدم بالفعل لحساب آخر." });
@@ -533,6 +542,7 @@ export default async function handler(req, res) {
           name: newName,
           title: newTitle,
           avatar: newAvatar,
+          rank: newRank,
           username: newUsername,
           email: newEmail,
           updatedAt: new Date().toISOString()
@@ -573,10 +583,16 @@ export default async function handler(req, res) {
       const password = String(body?.password || "");
       const avatar = String(body?.avatar || "").trim();
 
-      if (!name || username.length < 2 || !email.includes("@") || password.length < 3) {
+      if (!name || username.length < 2 || password.length < 3) {
         return sendJson(res, 400, {
           ok: false,
-          error: "يرجى إدخال الاسم، اسم المستخدم، البريد الإلكتروني، وكلمة مرور (3 أحرف على الأقل)."
+          error: "يرجى إدخال الاسم، اسم المستخدم، وكلمة مرور (3 أحرف على الأقل)."
+        });
+      }
+      if (email && !email.includes("@")) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "البريد الإلكتروني غير صالح (أو اتركه فارغاً)."
         });
       }
       if (avatar.length > 350_000) {
@@ -592,7 +608,7 @@ export default async function handler(req, res) {
       const conflict = (config.users || []).find(
         (u) =>
           String(u.username || "").toLowerCase() === username.toLowerCase() ||
-          String(u.email || "").toLowerCase() === email
+          (email !== "" && String(u.email || "").toLowerCase() === email)
       );
       if (conflict) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مسجل مسبقاً." });
@@ -605,6 +621,7 @@ export default async function handler(req, res) {
       const grantedPermissions = isAdmin
         ? normalizePermissions(body?.permissions, "member")
         : normalizePermissions({}, "member");
+      const rank = normalizeMemberRank(body?.rank, "member", grantedPermissions, grantedSections);
 
       const newUser = {
         id: `usr_${Date.now()}`,
@@ -614,6 +631,7 @@ export default async function handler(req, res) {
         username,
         email,
         avatar,
+        rank,
         assignedSections: grantedSections,
         permissions: grantedPermissions,
         passwordHash: hashPassword(password),
@@ -651,13 +669,17 @@ export default async function handler(req, res) {
       const name = body?.name !== undefined ? String(body.name).trim() : target.name;
       const title = body?.title !== undefined ? String(body.title).trim() : target.title || "";
       const username = body?.username !== undefined ? String(body.username).trim() : target.username;
-      const email = body?.email !== undefined ? String(body.email).trim().toLowerCase() : target.email;
+      const email =
+        body?.email !== undefined ? String(body.email).trim().toLowerCase() : target.email || "";
       const avatar = body?.avatar !== undefined ? String(body.avatar).trim() : target.avatar || "";
       const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : target.enabled;
       const password = String(body?.password || "");
 
-      if (!name || username.length < 2 || !email.includes("@")) {
+      if (!name || username.length < 2) {
         return sendJson(res, 400, { ok: false, error: "بيانات المستخدم غير مكتملة." });
+      }
+      if (email && !email.includes("@")) {
+        return sendJson(res, 400, { ok: false, error: "يرجى إدخال بريد إلكتروني صالح أو تركه فارغاً." });
       }
       if (password && password.length < 3) {
         return sendJson(res, 400, { ok: false, error: "كلمة المرور يجب أن تكون 3 أحرف على الأقل." });
@@ -676,7 +698,7 @@ export default async function handler(req, res) {
         (u) =>
           u.id !== targetId &&
           (String(u.username || "").toLowerCase() === username.toLowerCase() ||
-            String(u.email || "").toLowerCase() === email)
+            (email !== "" && String(u.email || "").toLowerCase() === email))
       );
       if (conflict) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مستخدم لحساب آخر." });
@@ -692,6 +714,10 @@ export default async function handler(req, res) {
         body?.permissions !== undefined && (isAdmin || hasFull)
           ? normalizePermissions(body.permissions, "member")
           : normalizePermissions(target.permissions, "member");
+      const nextRank =
+        body?.rank !== undefined
+          ? normalizeMemberRank(body.rank, "member", nextPermissions, nextAssignedSections)
+          : normalizeMemberRank(target.rank, "member", nextPermissions, nextAssignedSections);
 
       const nextUsers = (config.users || []).map((u) => {
         if (u.id !== targetId) return u;
@@ -702,6 +728,7 @@ export default async function handler(req, res) {
           username,
           email,
           avatar,
+          rank: nextRank,
           assignedSections: nextAssignedSections,
           permissions: nextPermissions,
           enabled,
