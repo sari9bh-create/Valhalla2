@@ -604,17 +604,16 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </div>
 
           <span
-            className={`inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border ${
-              me?.title ? "v-title-shimmer" : ""
-            }`}
-            style={{
-              color: me?.title ? myPriv.titleColorHex : myPriv.colorHex,
-              borderColor: `${me?.title ? myPriv.titleColorHex : myPriv.colorHex}55`,
-              backgroundColor: `${me?.title ? myPriv.titleColorHex : myPriv.colorHex}18`
-            }}
+            className="inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold"
+            style={{ color: me?.title ? myPriv.titleColorHex : myPriv.colorHex }}
           >
-            <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" />
-            <span>{me?.title || myPriv.tierLabel[lang]}</span>
+            <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" style={{ color: myPriv.colorHex }} />
+            <span
+              className={me?.title ? "v-title-shimmer" : ""}
+              style={me?.title ? ({ "--title-color": myPriv.titleColorHex } as React.CSSProperties) : undefined}
+            >
+              {me?.title || myPriv.tierLabel[lang]}
+            </span>
           </span>
         </div>
 
@@ -1328,17 +1327,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           {u.name}
                         </span>
                         {badgeCfg.showTitle && u.title && (
-                          <span
-                            data-testid={`member-title-${u.id}`}
-                            className="v-title-shimmer rounded-md px-1.5 py-0.5 text-[10px] sm:text-[10.5px] font-bold border leading-tight"
-                            style={{
-                              color: priv.titleColorHex,
-                              borderColor: `${priv.titleColorHex}55`,
-                              backgroundColor: `${priv.titleColorHex}18`,
-                              boxShadow: `0 0 8px ${priv.titleColorHex}22`
-                            }}
-                          >
-                            {u.title}
+                          <span className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-bold">
+                            <span className="v-text-muted" aria-hidden="true">
+                              ·
+                            </span>
+                            <span
+                              data-testid={`member-title-${u.id}`}
+                              className="v-title-shimmer"
+                              style={{ "--title-color": priv.titleColorHex } as React.CSSProperties}
+                            >
+                              {u.title}
+                            </span>
                           </span>
                         )}
                         {badgeCfg.showSectionIcons &&
