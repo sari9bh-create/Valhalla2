@@ -8,6 +8,7 @@ export const DEFAULT_USER_PERMISSIONS = {
 export const DEFAULT_BADGE_DISPLAY = {
   showRankIcon: true,
   showTitle: true,
+  showColoredCard: true,
   showSectionIcons: true,
   showSectionNames: true
 };
@@ -47,6 +48,7 @@ export function normalizeBadgeDisplay(rawDisplay) {
   return {
     showRankIcon: d.showRankIcon !== false,
     showTitle: d.showTitle !== false,
+    showColoredCard: d.showColoredCard !== false,
     showSectionIcons: d.showSectionIcons !== false,
     showSectionNames: d.showSectionNames !== false
   };
@@ -92,6 +94,10 @@ export function canManageSupervisors(user) {
 export function canChooseMemberStyle(user) {
   if (!user || user.enabled === false) return false;
   return isSiteAdmin(user) || hasFullAccess(user) || canManageSupervisors(user);
+}
+
+export function canEditMemberTitle(user) {
+  return canChooseMemberStyle(user);
 }
 
 export function canRunCheck(user) {
@@ -269,25 +275,31 @@ export function getMemberPrivilegeMeta(user) {
       score: 0,
       tier: "restricted",
       colorHex: "#64748B",
+      titleColorHex: "#64748B",
       rank: "award"
     };
   }
   const customColor = normalizeNameColor(user.nameColor);
+  const customTitleColor = normalizeNameColor(user.titleColor);
 
   if (user.role === "admin") {
+    const colorHex = customColor || "#F59E0B";
     return {
       score: 1000,
       tier: "founder",
-      colorHex: customColor || "#F59E0B",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank: "shield"
     };
   }
   if (user.role === "secondary_admin") {
     const rank = normalizeMemberRank(user.rank, "secondary_admin", user.permissions, user.assignedSections);
+    const colorHex = customColor || "#F59E0B";
     return {
       score: 800,
       tier: "secondary_admin",
-      colorHex: customColor || "#F59E0B",
+      colorHex,
+      titleColorHex: customTitleColor || colorHex,
       rank
     };
   }
@@ -302,15 +314,19 @@ export function getMemberPrivilegeMeta(user) {
   if (perms.canRunCheck) score += 20;
 
   if (perms.fullAccess) {
-    return { score, tier: "full_admin", colorHex: customColor || "#A855F7", rank };
+    const colorHex = customColor || "#A855F7";
+    return { score, tier: "full_admin", colorHex, titleColorHex: customTitleColor || colorHex, rank };
   }
   if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
-    return { score, tier: "senior_supervisor", colorHex: customColor || "#10B981", rank };
+    const colorHex = customColor || "#10B981";
+    return { score, tier: "senior_supervisor", colorHex, titleColorHex: customTitleColor || colorHex, rank };
   }
   if (secCount >= 1) {
-    return { score, tier: "supervisor", colorHex: customColor || "#38BDF8", rank };
+    const colorHex = customColor || "#38BDF8";
+    return { score, tier: "supervisor", colorHex, titleColorHex: customTitleColor || colorHex, rank };
   }
-  return { score: 0, tier: "pending", colorHex: customColor || "#94A3B8", rank };
+  const colorHex = customColor || "#94A3B8";
+  return { score: 0, tier: "pending", colorHex, titleColorHex: customTitleColor || colorHex, rank };
 }
 
 export function isRedHatIdentity(user) {

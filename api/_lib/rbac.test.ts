@@ -5,6 +5,7 @@ import {
   appendAuditLogEntry,
   canChooseMemberStyle,
   canCreateSection,
+  canEditMemberTitle,
   canInviteUsers,
   canManageSection,
   canManageSupervisors,
@@ -204,11 +205,15 @@ test("RBAC check permission, rank styling access, and zero-permission restrictio
   assert.equal(canManageSupervisors(fullSupervisor), true);
   assert.equal(canManageSupervisors(sectionSupervisor), false);
 
-  // Special rank & style selection: allowed only for admins/managers, NOT section-only supervisors
+  // Special rank, title edit & style selection: allowed only for admins/managers, NOT section-only supervisors
   assert.equal(canChooseMemberStyle(primaryAdmin), true);
   assert.equal(canChooseMemberStyle(fullSupervisor), true);
   assert.equal(canChooseMemberStyle(sectionSupervisor), false);
   assert.equal(canChooseMemberStyle(coSupervisorWithCheck), false);
+  assert.equal(canEditMemberTitle(primaryAdmin), true);
+  assert.equal(canEditMemberTitle(fullSupervisor), true);
+  assert.equal(canEditMemberTitle(sectionSupervisor), false);
+  assert.equal(canEditMemberTitle(pendingInvite), false);
 
   // Manual check execution: requires BOTH supervisor/admin status AND canRunCheck permission
   assert.equal(canRunCheck(primaryAdmin), true);
@@ -317,11 +322,18 @@ test("Custom nameColor, badgeDisplay defaults, unique names, and privilege score
   assert.deepEqual(normalizeBadgeDisplay({ showTitle: false }), {
     showRankIcon: true,
     showTitle: false,
+    showColoredCard: true,
     showSectionIcons: true,
     showSectionNames: true
   });
+  assert.equal(normalizeBadgeDisplay({ showColoredCard: false }).showColoredCard, false);
 
-  const secondaryAdmin = { ...redhatUserRaw, role: "secondary_admin", nameColor: "#E11D48" };
+  const secondaryAdmin = {
+    ...redhatUserRaw,
+    role: "secondary_admin",
+    nameColor: "#E11D48",
+    titleColor: "#FACC15"
+  };
   const mAdmin = getMemberPrivilegeMeta(primaryAdmin);
   const mSecondary = getMemberPrivilegeMeta(secondaryAdmin);
   const mFull = getMemberPrivilegeMeta(fullSupervisor);
@@ -332,6 +344,8 @@ test("Custom nameColor, badgeDisplay defaults, unique names, and privilege score
   assert.equal(mAdmin.tier, "founder");
   assert.equal(mSecondary.tier, "secondary_admin");
   assert.equal(mSecondary.colorHex, "#E11D48");
+  assert.equal(mSecondary.titleColorHex, "#FACC15");
+  assert.equal(mFull.titleColorHex, mFull.colorHex);
   assert.equal(mFull.tier, "full_admin");
   assert.equal(mSenior.tier, "senior_supervisor");
   assert.equal(mCo.tier, "supervisor");
