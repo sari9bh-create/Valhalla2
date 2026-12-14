@@ -897,7 +897,9 @@ export default function App() {
   const handleUpdateProfile = async (payload: {
     currentPassword: string;
     newName: string;
-    newTitle: string;
+    newTitle?: string;
+    newTitleColor?: string;
+    newNameColor?: string;
     newAvatar: string;
     newRank?: MemberRankId;
     newUsername: string;
@@ -930,7 +932,8 @@ export default function App() {
 
   const handleCreateUser = async (payload: {
     name: string;
-    title: string;
+    title?: string;
+    titleColor?: string;
     avatar: string;
     nameColor?: string;
     badgeDisplay?: BadgeDisplayConfig;
@@ -969,6 +972,7 @@ export default function App() {
     userId: string;
     name?: string;
     title?: string;
+    titleColor?: string;
     avatar?: string;
     nameColor?: string;
     badgeDisplay?: BadgeDisplayConfig;

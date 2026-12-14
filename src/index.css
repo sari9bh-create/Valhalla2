@@ -245,3 +245,42 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scroll-thumb-hover);
 }
+
+@keyframes v-gleam-sweep {
+  0% {
+    transform: translateX(-150%) skewX(-22deg);
+  }
+  55%,
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+.v-title-shimmer {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.v-title-shimmer::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  left: 0;
+  width: 52%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.14) 32%,
+    rgba(255, 255, 255, 0.78) 50%,
+    rgba(255, 255, 255, 0.14) 68%,
+    transparent 100%
+  );
+  animation: v-gleam-sweep 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+

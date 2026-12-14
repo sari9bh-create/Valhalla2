@@ -12,6 +12,7 @@ export interface UserPermissions {
 export interface BadgeDisplayConfig {
   showRankIcon: boolean;
   showTitle: boolean;
+  showColoredCard: boolean;
   showSectionIcons: boolean;
   showSectionNames: boolean;
 }
@@ -93,6 +94,7 @@ export interface UserPublic {
   role: UserRole;
   name: string;
   title?: string;
+  titleColor?: string;
   username: string;
   email: string;
   avatar?: string;
