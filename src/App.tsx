@@ -32,6 +32,7 @@ import { DAY_SHORT_BY_LANG, createTranslator, translateUi } from "./i18n";
 import {
   AllianceHeartConfig,
   AppConfig,
+  BadgeDisplayConfig,
   ChannelConfig,
   CronPingStatus,
   CronResponse,
@@ -43,6 +44,7 @@ import {
   SectionIconId,
   TrilingualTranslations,
   UserPermissions,
+  UserRole,
   WeeklyMessage
 } from "./types";
 import {
@@ -680,6 +682,7 @@ export default function App() {
       patch.enabled !== undefined ||
       patch.color !== undefined ||
       patch.icon !== undefined ||
+      patch.translationApiKey !== undefined ||
       patch.thumbnail !== undefined ||
       patch.image !== undefined ||
       patch.defaultImagesConfirmed !== undefined ||
@@ -687,16 +690,36 @@ export default function App() {
       patch.defaultImage !== undefined;
 
     updateConfigLocal(
-      (prev) => ({
-        ...prev,
-        sections: {
+      (prev) => {
+        const nextSections = {
           ...prev.sections,
           [sectionId]: {
             ...prev.sections[sectionId],
             ...patch
           }
+        };
+
+        if (patch.color === undefined) {
+          return {
+            ...prev,
+            sections: nextSections
+          };
         }
-      }),
+
+        const nextColor = patch.color;
+        return {
+          ...prev,
+          sections: nextSections,
+          weeklyMessages: prev.weeklyMessages.map((m) =>
+            m.channel === sectionId ? { ...m, color: nextColor } : m
+          ),
+          gollionMessages: prev.gollionMessages.map((m) =>
+            m.channel === sectionId || (sectionId === "gollion" && !m.channel)
+              ? { ...m, color: nextColor }
+              : m
+          )
+        };
+      },
       { autoSaveImmediate: isInstant }
     );
   };
@@ -909,7 +932,10 @@ export default function App() {
     name: string;
     title: string;
     avatar: string;
+    nameColor?: string;
+    badgeDisplay?: BadgeDisplayConfig;
     rank?: MemberRankId;
+    role?: UserRole;
     username: string;
     email: string;
     password: string;
@@ -944,7 +970,10 @@ export default function App() {
     name?: string;
     title?: string;
     avatar?: string;
+    nameColor?: string;
+    badgeDisplay?: BadgeDisplayConfig;
     rank?: MemberRankId;
+    role?: UserRole;
     username?: string;
     email?: string;
     enabled?: boolean;
@@ -1007,6 +1036,80 @@ export default function App() {
       }),
       "تم حفظ مفتاح الترجمة الأساسي للموقع بنجاح."
     );
+  };
+
+  const handleSaveSiteSnapshot = async () => {
+    if (!token) return false;
+    try {
+      await flushPendingSave();
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "save_site_snapshot" })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر حفظ نقطة الاستعادة.");
+        return false;
+      }
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      showToast("success", "تم حفظ نقطة استعادة الموقع السرية بنجاح.");
+      return true;
+    } catch {
+      showToast("error", "تعذر حفظ نقطة الاستعادة.");
+      return false;
+    }
+  };
+
+  const handleRestoreSiteSnapshot = async () => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "restore_site_snapshot" })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر استعادة بيانات الموقع.");
+        return false;
+      }
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      setDirtyMessageIds(new Set());
+      showToast("success", "تمت استعادة بيانات الموقع كما هي بنجاح.");
+      return true;
+    } catch {
+      showToast("error", "تعذر استعادة بيانات الموقع.");
+      return false;
+    }
+  };
+
+  const handleClearAuditLog = async () => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "clear_audit_log" })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر تصفير السجل.");
+        return false;
+      }
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      showToast("success", "تم تصفير السجل الخفي.");
+      return true;
+    } catch {
+      showToast("error", "تعذر تصفير السجل.");
+      return false;
+    }
   };
 
   const handleResetDefaults = async () => {
@@ -1525,6 +1628,9 @@ export default function App() {
               onUpdateUser={handleUpdateUser}
               onDeleteUser={handleDeleteUser}
               onUpdateGlobalTranslationKey={handleUpdateGlobalTranslationKey}
+              onSaveSiteSnapshot={handleSaveSiteSnapshot}
+              onRestoreSiteSnapshot={handleRestoreSiteSnapshot}
+              onClearAuditLog={handleClearAuditLog}
               onResetDefaults={handleResetDefaults}
             />
           </main>

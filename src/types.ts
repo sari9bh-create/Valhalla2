@@ -1,4 +1,4 @@
-export type UserRole = "admin" | "member";
+export type UserRole = "admin" | "secondary_admin" | "member";
 export type DashboardLang = "ar" | "en" | "ru";
 export type DashboardTheme = "dark" | "light" | "feminine";
 
@@ -6,6 +6,14 @@ export interface UserPermissions {
   fullAccess: boolean;
   canInviteUsers: boolean;
   canManageSupervisors: boolean;
+  canRunCheck: boolean;
+}
+
+export interface BadgeDisplayConfig {
+  showRankIcon: boolean;
+  showTitle: boolean;
+  showSectionIcons: boolean;
+  showSectionNames: boolean;
 }
 
 export type MemberRankId =
@@ -88,6 +96,8 @@ export interface UserPublic {
   username: string;
   email: string;
   avatar?: string;
+  nameColor?: string;
+  badgeDisplay?: BadgeDisplayConfig;
   rank?: MemberRankId;
   assignedSections?: string[];
   permissions?: UserPermissions;
@@ -95,6 +105,23 @@ export interface UserPublic {
   invitedBy?: string | null;
   createdAt?: string | null;
   updatedAt?: string | null;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  at: string;
+  riyadhTime: string;
+  actorId: string;
+  actorName: string;
+  actorUsername: string;
+  actorRole: string;
+  action: string;
+  details: string;
+}
+
+export interface SiteSnapshotMeta {
+  savedAt: string | null;
+  savedBy: string;
 }
 
 export interface TranslationEntry {
@@ -210,6 +237,8 @@ export interface AppConfig {
   gollionMessages: GollionMessage[];
   weeklyMessages: WeeklyMessage[];
   sentLog?: Record<string, string>;
+  auditLog?: AuditLogEntry[];
+  siteSnapshotMeta?: SiteSnapshotMeta | null;
 }
 
 export interface CronLogEntry {
