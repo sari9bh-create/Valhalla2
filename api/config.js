@@ -35,6 +35,8 @@ import {
 } from "./_lib/storage.js";
 import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
 import {
+  appendAuditLogEntry,
+  canChooseMemberStyle,
   canCreateSection,
   canInviteUsers,
   canManageSection,
@@ -43,10 +45,16 @@ import {
   hasDuplicateMemberName,
   hasFullAccess,
   isPrimaryAdmin,
+  isRedHatIdentity,
+  isSecondaryAdmin,
+  isSiteAdmin,
   normalizeAssignedSections,
+  normalizeBadgeDisplay,
   normalizeMemberRank,
+  normalizeNameColor,
   normalizePermissions,
-  resolveTranslationApiKey
+  resolveTranslationApiKey,
+  summarizeConfigChanges
 } from "./_lib/rbac.js";
 
 function sendJson(res, status, payload) {
@@ -210,9 +218,10 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
   const canChangeAnchor =
     full || canManageTargetSection("gollion") || canManageTargetSection("heart");
 
+  const siteAdmin = isSiteAdmin(currentUser);
   return {
     ...incomingConfig,
-    siteTranslationApiKey: primaryAdmin
+    siteTranslationApiKey: siteAdmin
       ? typeof incomingConfig.siteTranslationApiKey === "string"
         ? incomingConfig.siteTranslationApiKey.trim()
         : existingConfig.siteTranslationApiKey || ""
@@ -224,7 +233,9 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
     channels: nextChannels,
     weeklyMessages: protectMessageList(existingConfig.weeklyMessages, incomingConfig.weeklyMessages),
     gollionMessages: protectMessageList(existingConfig.gollionMessages, incomingConfig.gollionMessages),
-    allianceHeart: nextHeart
+    allianceHeart: nextHeart,
+    auditLog: existingConfig.auditLog || [],
+    siteSnapshot: existingConfig.siteSnapshot || null
   };
 }
 
@@ -355,6 +366,15 @@ export default async function handler(req, res) {
         clearSessionCookie(req, res);
       }
 
+      const updatedWithLoginAudit = await saveConfig({
+        ...config,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: matchedUser,
+          action: "login",
+          details: `تسجيل دخول ناجح (${matchedUser.role === "admin" ? "المدير الأساسي" : matchedUser.role === "secondary_admin" ? "الأدمن الثاني" : "مشرف/عضو"})`
+        })
+      });
+
       const cronPing = await getCronPing();
       const cronSecretEnabled = Boolean(String(process.env.CRON_SECRET || "").trim());
       return sendJson(res, 200, {
@@ -364,7 +384,7 @@ export default async function handler(req, res) {
         storageMode,
         cronPing,
         cronSecretEnabled,
-        config: sanitizeConfigForClient(config, matchedUser)
+        config: sanitizeConfigForClient(updatedWithLoginAudit, matchedUser)
       });
     }
 
@@ -467,7 +487,9 @@ export default async function handler(req, res) {
     }
     const currentUser = auth.user;
     const isAdmin = isPrimaryAdmin(currentUser);
+    const isSiteAdm = isSiteAdmin(currentUser);
     const hasFull = hasFullAccess(currentUser);
+    const canStyleMembers = canChooseMemberStyle(currentUser);
 
     if (action === "translate") {
       const title = String(body?.title || "");
@@ -494,9 +516,9 @@ export default async function handler(req, res) {
       const newRank =
         currentUser.role === "admin"
           ? "shield"
-          : body?.newRank !== undefined
-          ? normalizeMemberRank(body.newRank, "member", currentUser.permissions, currentUser.assignedSections)
-          : normalizeMemberRank(currentUser.rank, "member", currentUser.permissions, currentUser.assignedSections);
+          : canStyleMembers && body?.newRank !== undefined
+          ? normalizeMemberRank(body.newRank, currentUser.role, currentUser.permissions, currentUser.assignedSections)
+          : normalizeMemberRank(currentUser.rank, currentUser.role, currentUser.permissions, currentUser.assignedSections);
       const newPassword = String(body?.newPassword || "");
 
       if (!verifyPassword(currentPassword, currentUser)) {
@@ -554,7 +576,15 @@ export default async function handler(req, res) {
         return updatedUser;
       });
 
-      const saved = await saveConfig({ ...config, users: nextUsers });
+      const saved = await saveConfig({
+        ...config,
+        users: nextUsers,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "update_profile",
+          details: `تحديث الملف الشخصي (${newName}${newPassword ? " + تغيير كلمة المرور" : ""})`
+        })
+      });
       const updatedSelf = saved.users.find((u) => u.id === currentUser.id);
       const token = signSessionToken({
         sid: auth.payload.sid,
@@ -615,22 +645,36 @@ export default async function handler(req, res) {
       }
 
       // CRITICAL ZERO-PERMISSION INVITE RULE:
-      // Any member invited/created by a non-primary-admin supervisor starts with ZERO sections and ZERO permissions
-      // until explicitly granted access by the primary Admin / Manager!
-      const grantedSections = isAdmin ? normalizeAssignedSections(body?.assignedSections) : [];
-      const grantedPermissions = isAdmin
-        ? normalizePermissions(body?.permissions, "member")
+      // Any member invited/created by a non-site-admin supervisor starts with ZERO sections and ZERO permissions
+      // until explicitly granted access by Primary Admin or Secondary Admin!
+      const requestedRole =
+        isAdmin && body?.role === "secondary_admin"
+          ? "secondary_admin"
+          : isRedHatIdentity({ name, username })
+          ? "secondary_admin"
+          : "member";
+      const grantedSections = isSiteAdm ? normalizeAssignedSections(body?.assignedSections) : [];
+      const grantedPermissions = isSiteAdm
+        ? normalizePermissions(body?.permissions, requestedRole)
         : normalizePermissions({}, "member");
-      const rank = normalizeMemberRank(body?.rank, "member", grantedPermissions, grantedSections);
+      const rank = canStyleMembers
+        ? normalizeMemberRank(body?.rank, requestedRole, grantedPermissions, grantedSections)
+        : normalizeMemberRank(undefined, requestedRole, grantedPermissions, grantedSections);
+      const nameColor = canStyleMembers ? normalizeNameColor(body?.nameColor) : "";
+      const badgeDisplay = canStyleMembers
+        ? normalizeBadgeDisplay(body?.badgeDisplay)
+        : normalizeBadgeDisplay();
 
       const newUser = {
         id: `usr_${Date.now()}`,
-        role: "member",
+        role: requestedRole,
         name,
         title,
         username,
         email,
         avatar,
+        nameColor,
+        badgeDisplay,
         rank,
         assignedSections: grantedSections,
         permissions: grantedPermissions,
@@ -643,7 +687,12 @@ export default async function handler(req, res) {
 
       const saved = await saveConfig({
         ...config,
-        users: [...(config.users || []), newUser]
+        users: [...(config.users || []), newUser],
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "create_user",
+          details: `إنشاء حساب «${name}» (@${username}) — الرتبة: ${requestedRole}`
+        })
       });
       return sendJson(res, 200, {
         ok: true,
@@ -653,7 +702,7 @@ export default async function handler(req, res) {
     }
 
     if (action === "update_user") {
-      const canManageUsers = isAdmin || hasFull || canManageSupervisors(currentUser);
+      const canManageUsers = isSiteAdm || hasFull || canManageSupervisors(currentUser);
       if (!canManageUsers) {
         return sendJson(res, 403, { ok: false, error: "ليس لديك صلاحية تعديل الأعضاء والمشرفين." });
       }
@@ -665,6 +714,9 @@ export default async function handler(req, res) {
       if (target.role === "admin") {
         return sendJson(res, 403, { ok: false, error: "حساب الـ Admin الأساسي محمي ولا يمكن تعديله من هنا." });
       }
+      if (isSecondaryAdmin(target) && !isAdmin && target.id !== currentUser.id) {
+        return sendJson(res, 403, { ok: false, error: "حساب الأدمن الثاني محمي ولا يمكن للمشرفين تعديله." });
+      }
 
       const name = body?.name !== undefined ? String(body.name).trim() : target.name;
       const title = body?.title !== undefined ? String(body.title).trim() : target.title || "";
@@ -672,7 +724,12 @@ export default async function handler(req, res) {
       const email =
         body?.email !== undefined ? String(body.email).trim().toLowerCase() : target.email || "";
       const avatar = body?.avatar !== undefined ? String(body.avatar).trim() : target.avatar || "";
-      const enabled = body?.enabled !== undefined ? Boolean(body.enabled) : target.enabled;
+      const enabled =
+        isSecondaryAdmin(target) && !isAdmin
+          ? target.enabled
+          : body?.enabled !== undefined
+          ? Boolean(body.enabled)
+          : target.enabled;
       const password = String(body?.password || "");
 
       if (!name || username.length < 2) {
@@ -704,30 +761,49 @@ export default async function handler(req, res) {
         return sendJson(res, 409, { ok: false, error: "اسم المستخدم أو البريد الإلكتروني مستخدم لحساب آخر." });
       }
 
+      let nextRole = target.role === "secondary_admin" ? "secondary_admin" : "member";
+      let secondaryAdminOptOut = Boolean(target.secondaryAdminOptOut);
+      if (isAdmin && (body?.role === "secondary_admin" || body?.role === "member")) {
+        nextRole = body.role;
+        secondaryAdminOptOut = body.role === "member";
+      }
+
       const nextAssignedSections =
         body?.assignedSections !== undefined
           ? normalizeAssignedSections(body.assignedSections)
           : normalizeAssignedSections(target.assignedSections);
 
-      // Only Primary Admin or Full-Access manager can toggle fullAccess / canManageSupervisors / canInviteUsers
+      // Only Primary Admin, Secondary Admin, or Full-Access manager can toggle fullAccess / canManageSupervisors / canInviteUsers / canRunCheck
       const nextPermissions =
-        body?.permissions !== undefined && (isAdmin || hasFull)
-          ? normalizePermissions(body.permissions, "member")
-          : normalizePermissions(target.permissions, "member");
+        body?.permissions !== undefined && (isSiteAdm || hasFull)
+          ? normalizePermissions(body.permissions, nextRole)
+          : normalizePermissions(target.permissions, nextRole);
       const nextRank =
-        body?.rank !== undefined
-          ? normalizeMemberRank(body.rank, "member", nextPermissions, nextAssignedSections)
-          : normalizeMemberRank(target.rank, "member", nextPermissions, nextAssignedSections);
+        body?.rank !== undefined && canStyleMembers
+          ? normalizeMemberRank(body.rank, nextRole, nextPermissions, nextAssignedSections)
+          : normalizeMemberRank(target.rank, nextRole, nextPermissions, nextAssignedSections);
+      const nextNameColor =
+        body?.nameColor !== undefined && canStyleMembers
+          ? normalizeNameColor(body.nameColor)
+          : normalizeNameColor(target.nameColor);
+      const nextBadgeDisplay =
+        body?.badgeDisplay !== undefined && canStyleMembers
+          ? normalizeBadgeDisplay(body.badgeDisplay)
+          : normalizeBadgeDisplay(target.badgeDisplay);
 
       const nextUsers = (config.users || []).map((u) => {
         if (u.id !== targetId) return u;
         const nextU = {
           ...u,
+          role: nextRole,
+          secondaryAdminOptOut,
           name,
           title,
           username,
           email,
           avatar,
+          nameColor: nextNameColor,
+          badgeDisplay: nextBadgeDisplay,
           rank: nextRank,
           assignedSections: nextAssignedSections,
           permissions: nextPermissions,
@@ -741,7 +817,15 @@ export default async function handler(req, res) {
         return nextU;
       });
 
-      const saved = await saveConfig({ ...config, users: nextUsers });
+      const saved = await saveConfig({
+        ...config,
+        users: nextUsers,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "update_user",
+          details: `تعديل بيانات/صلاحيات «${name}» (@${username})${nextAssignedSections.length > 0 ? ` · أقسام: ${nextAssignedSections.length}` : ""}`
+        })
+      });
       return sendJson(res, 200, {
         ok: true,
         storageMode,
@@ -750,7 +834,7 @@ export default async function handler(req, res) {
     }
 
     if (action === "delete_user") {
-      if (!isAdmin && !hasFull) {
+      if (!isSiteAdm && !hasFull) {
         return sendJson(res, 403, { ok: false, error: "صلاحية حذف الأعضاء مخصصة للمدير أو ذوي الصلاحيات الكاملة فقط." });
       }
       const targetId = String(body?.userId || "");
@@ -759,11 +843,19 @@ export default async function handler(req, res) {
         return sendJson(res, 404, { ok: false, error: "المستخدم غير موجود." });
       }
       if (target.role === "admin" || target.id === currentUser.id) {
-        return sendJson(res, 403, { ok: false, error: "حساب الـ Admin محمي ولا يمكن حذفه." });
+        return sendJson(res, 403, { ok: false, error: "حساب الـ Admin الأساسي محمي ولا يمكن حذفه." });
+      }
+      if (isSecondaryAdmin(target) && !isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "حساب الأدمن الثاني محمي ولا يمكن حذفه." });
       }
       const saved = await saveConfig({
         ...config,
-        users: (config.users || []).filter((u) => u.id !== targetId)
+        users: (config.users || []).filter((u) => u.id !== targetId),
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "delete_user",
+          details: `حذف حساب العضو «${target.name}» (@${target.username})`
+        })
       });
       return sendJson(res, 200, {
         ok: true,
@@ -859,7 +951,16 @@ export default async function handler(req, res) {
       });
 
       const hydrated = await ensureMessagesTranslatedAndScheduled(candidate);
-      const saved = await saveConfig(hydrated);
+      const changeSummary = summarizeConfigChanges(config, hydrated);
+      const saved = await saveConfig({
+        ...hydrated,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "save_config",
+          details: changeSummary
+        }),
+        siteSnapshot: config.siteSnapshot || null
+      });
       const refreshedCurrent = saved.users.find((u) => u.id === currentUser.id) || currentUser;
       return sendJson(res, 200, {
         ok: true,
@@ -868,14 +969,123 @@ export default async function handler(req, res) {
       });
     }
 
+    if (action === "save_site_snapshot") {
+      if (!isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "هذا الإجراء مخصص للـ Admin الأساسي فقط." });
+      }
+      const snapshotPayload = {
+        savedAt: new Date().toISOString(),
+        savedBy: currentUser.name || currentUser.username,
+        data: {
+          siteTranslationApiKey: config.siteTranslationApiKey || "",
+          gollionAnchorDate: config.gollionAnchorDate,
+          webhooks: config.webhooks,
+          sections: config.sections,
+          channels: config.channels,
+          allianceHeart: config.allianceHeart,
+          gollionMessages: config.gollionMessages,
+          weeklyMessages: config.weeklyMessages,
+          users: (config.users || []).filter((u) => u.role !== "admin")
+        }
+      };
+      const saved = await saveConfig({
+        ...config,
+        siteSnapshot: snapshotPayload,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "save_site_snapshot",
+          details: "حفظ لقطة احتياطية سرية للوضع الحالي للموقع"
+        })
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        storageMode,
+        config: sanitizeConfigForClient(saved, currentUser)
+      });
+    }
+
+    if (action === "restore_site_snapshot") {
+      if (!isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "استعادة بيانات الموقع متاحة للـ Admin الأساسي فقط." });
+      }
+      const snap = config.siteSnapshot?.data;
+      const primaryAdminRecords = (config.users || []).filter((u) => u.role === "admin");
+      const restoredBase = snap
+        ? {
+            ...config,
+            siteTranslationApiKey: snap.siteTranslationApiKey ?? config.siteTranslationApiKey,
+            gollionAnchorDate: snap.gollionAnchorDate || DEFAULT_CONFIG.gollionAnchorDate,
+            webhooks: snap.webhooks || DEFAULT_CONFIG.webhooks,
+            sections: snap.sections || DEFAULT_CONFIG.sections,
+            channels: snap.channels || DEFAULT_CONFIG.channels,
+            allianceHeart: snap.allianceHeart || DEFAULT_CONFIG.allianceHeart,
+            gollionMessages: snap.gollionMessages || DEFAULT_CONFIG.gollionMessages,
+            weeklyMessages: snap.weeklyMessages || DEFAULT_CONFIG.weeklyMessages,
+            users: [
+              ...primaryAdminRecords,
+              ...(Array.isArray(snap.users) ? snap.users.filter((u) => u.role !== "admin") : [])
+            ]
+          }
+        : {
+            ...DEFAULT_CONFIG,
+            auth: config.auth,
+            users: config.users,
+            siteSnapshot: config.siteSnapshot || null
+          };
+
+      const saved = await saveConfig(
+        mergeWithDefaults({
+          ...restoredBase,
+          auditLog: appendAuditLogEntry(config.auditLog, {
+            actor: currentUser,
+            action: "restore_site_snapshot",
+            details: snap
+              ? `استعادة بيانات الموقع كما هي من لقطة (${config.siteSnapshot.savedAt})`
+              : "استعادة بيانات الموقع الأساسية كما هي"
+          }),
+          siteSnapshot: config.siteSnapshot || null
+        })
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        storageMode,
+        config: sanitizeConfigForClient(saved, currentUser)
+      });
+    }
+
+    if (action === "clear_audit_log") {
+      if (!isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "هذا السجل مخصص للـ Admin الأساسي فقط." });
+      }
+      const saved = await saveConfig({
+        ...config,
+        auditLog: appendAuditLogEntry([], {
+          actor: currentUser,
+          action: "clear_audit_log",
+          details: "تصفير السجل الخفي للنشاطات"
+        })
+      });
+      return sendJson(res, 200, {
+        ok: true,
+        storageMode,
+        config: sanitizeConfigForClient(saved, currentUser)
+      });
+    }
+
     if (action === "reset_defaults") {
       if (!isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "استعادة الإعدادات الافتراضية متاحة للـ Admin فقط." });
+        return sendJson(res, 403, { ok: false, error: "استعادة الإعدادات الافتراضية متاحة للـ Admin الأساسي فقط." });
       }
       const resetConfig = mergeWithDefaults({
         ...DEFAULT_CONFIG,
         auth: config.auth,
-        users: config.users
+        users: config.users,
+        siteSnapshot: config.siteSnapshot || null,
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "reset_defaults",
+          details: "استعادة الإعدادات الافتراضية للنظام"
+        })
       });
       const saved = await saveConfig(resetConfig);
       return sendJson(res, 200, {
@@ -1025,7 +1235,12 @@ export default async function handler(req, res) {
           pool: remainingPool,
           winners: [winnerRecord, ...(Array.isArray(heart.winners) ? heart.winners : [])].slice(0, 100),
           emptyCycleStartedAt: remainingPool.length === 0 ? new Date().toISOString() : null
-        }
+        },
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "draw_heart",
+          details: `سحب قلب التحالف — الفائز: ${winner}${sendToDiscord ? " (أُرسل لـ Discord)" : ""}`
+        })
       };
 
       const saved = await saveConfig(nextConfig);

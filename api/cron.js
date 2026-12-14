@@ -19,7 +19,7 @@ import {
   saveCronPing
 } from "./_lib/storage.js";
 import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
-import { resolveTranslationApiKey } from "./_lib/rbac.js";
+import { appendAuditLogEntry, canRunCheck, resolveTranslationApiKey } from "./_lib/rbac.js";
 
 function sendJson(res, status, payload) {
   if (typeof res.status === "function" && typeof res.json === "function") {
@@ -99,6 +99,12 @@ export default async function handler(req, res) {
     }
 
     const callerSource = auth && !isCronSecretValid ? "manual" : "external";
+    if (callerSource === "manual" && auth?.user && !canRunCheck(auth.user)) {
+      return sendJson(res, 403, {
+        ok: false,
+        error: "تشغيل الفحص متاح فقط للمشرفين المخوّلين بصلاحية تشغيل الفحص أو المدير."
+      });
+    }
 
     const now = new Date();
     const evaluation = evaluateCronTick(config, now);
@@ -408,6 +414,17 @@ export default async function handler(req, res) {
 
     const sentCount = logs.filter((l) => l.ok).length;
     const errorCount = logs.filter((l) => !l.ok).length;
+
+    if (callerSource === "manual" && auth?.user) {
+      finalConfig = await saveConfig({
+        ...finalConfig,
+        auditLog: appendAuditLogEntry(finalConfig.auditLog, {
+          actor: auth.user,
+          action: "cron_manual",
+          details: `تشغيل الفحص اليدوي للمجدول (أُرسل: ${sentCount} · أخطاء: ${errorCount})`
+        })
+      });
+    }
 
     const prevPing = (await getCronPing()) || { external: null, manual: null };
     const entry = {
