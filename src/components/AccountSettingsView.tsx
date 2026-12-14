@@ -10,7 +10,6 @@ import {
   KeyRound,
   Languages,
   Lock,
-  Mail,
   RotateCcw,
   Save,
   Search,
@@ -40,6 +39,7 @@ import {
   DEFAULT_BADGE_DISPLAY_CLIENT,
   DEFAULT_USER_PERMISSIONS_CLIENT,
   canChooseMemberStyleClient,
+  canEditMemberTitleClient,
   canInviteUsersClient,
   canManageSupervisorsClient,
   getDefaultSectionIcon,
@@ -66,7 +66,9 @@ interface AccountSettingsViewProps {
   onUpdateProfile: (payload: {
     currentPassword: string;
     newName: string;
-    newTitle: string;
+    newTitle?: string;
+    newTitleColor?: string;
+    newNameColor?: string;
     newAvatar: string;
     newRank?: MemberRankId;
     newUsername: string;
@@ -75,7 +77,8 @@ interface AccountSettingsViewProps {
   }) => Promise<boolean>;
   onCreateUser: (payload: {
     name: string;
-    title: string;
+    title?: string;
+    titleColor?: string;
     avatar: string;
     nameColor?: string;
     badgeDisplay?: BadgeDisplayConfig;
@@ -91,6 +94,7 @@ interface AccountSettingsViewProps {
     userId: string;
     name?: string;
     title?: string;
+    titleColor?: string;
     avatar?: string;
     nameColor?: string;
     badgeDisplay?: BadgeDisplayConfig;
@@ -179,6 +183,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const viewerCanManageSups = canManageSupervisorsClient(me);
   const viewerCanEditMembers = isSiteAdmin || viewerHasFull || viewerCanManageSups;
   const viewerCanStyleMembers = canChooseMemberStyleClient(me);
+  const viewerCanEditTitle = canEditMemberTitleClient(me);
 
   const sectionsList = useMemo(() => Object.values(config.sections || {}), [config.sections]);
 
@@ -186,6 +191,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [currentPassword, setCurrentPassword] = useState("");
   const [newName, setNewName] = useState(me?.name || config.auth.username || "");
   const [newTitle, setNewTitle] = useState(me?.title || "");
+  const [newTitleColor, setNewTitleColor] = useState(() => normalizeNameColorClient(me?.titleColor));
+  const [newNameColor, setNewNameColor] = useState(() => normalizeNameColorClient(me?.nameColor));
   const [newAvatar, setNewAvatar] = useState(me?.avatar || "");
   const [newRank, setNewRank] = useState<MemberRankId>(() =>
     normalizeMemberRankClient(me?.rank, me?.role, me?.permissions, me?.assignedSections)
@@ -207,6 +214,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   // Invite / Create Member state
   const [memberName, setMemberName] = useState("");
   const [memberTitle, setMemberTitle] = useState("");
+  const [memberTitleColor, setMemberTitleColor] = useState("");
   const [memberAvatar, setMemberAvatar] = useState("");
   const [memberNameColor, setMemberNameColor] = useState("");
   const [memberBadgeDisplay, setMemberBadgeDisplay] = useState<BadgeDisplayConfig>({
@@ -236,6 +244,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [editUserForm, setEditUserForm] = useState<{
     name: string;
     title: string;
+    titleColor: string;
     avatar: string;
     nameColor: string;
     badgeDisplay: BadgeDisplayConfig;
@@ -249,6 +258,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   }>({
     name: "",
     title: "",
+    titleColor: "",
     avatar: "",
     nameColor: "",
     badgeDisplay: { ...DEFAULT_BADGE_DISPLAY_CLIENT },
@@ -336,7 +346,13 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       const ok = await onUpdateProfile({
         currentPassword,
         newName: newName.trim(),
-        newTitle: newTitle.trim(),
+        ...(viewerCanEditTitle
+          ? {
+              newTitle: newTitle.trim(),
+              newTitleColor,
+              newNameColor
+            }
+          : {}),
         newAvatar,
         ...(isPrimaryAdmin
           ? { newRank: "shield" }
@@ -363,15 +379,16 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     try {
       const ok = await onCreateUser({
         name: memberName.trim(),
-        title: memberTitle.trim(),
-        avatar: memberAvatar,
         ...(viewerCanStyleMembers
           ? {
+              title: memberTitle.trim(),
+              titleColor: memberTitleColor,
               nameColor: memberNameColor,
               badgeDisplay: memberBadgeDisplay,
               rank: memberRank
             }
           : {}),
+        avatar: memberAvatar,
         ...(isPrimaryAdmin ? { role: memberRole } : {}),
         username: memberUsername.trim(),
         email: memberEmail.trim(),
@@ -388,6 +405,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         });
         setMemberName("");
         setMemberTitle("");
+        setMemberTitleColor("");
         setMemberAvatar("");
         setMemberNameColor("");
         setMemberBadgeDisplay({ ...DEFAULT_BADGE_DISPLAY_CLIENT });
@@ -432,6 +450,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     setEditUserForm({
       name: u.name,
       title: u.title || "",
+      titleColor: normalizeNameColorClient(u.titleColor),
       avatar: u.avatar || "",
       nameColor: normalizeNameColorClient(u.nameColor),
       badgeDisplay: normalizeBadgeDisplayClient(u.badgeDisplay),
@@ -458,7 +477,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       <div className="text-[10.5px] font-semibold v-text-secondary">
         {t("displayBesideNameLabel")}
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 text-[10px]">
         <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
           <input
             type="checkbox"
@@ -476,6 +495,15 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             className="accent-[var(--accent)]"
           />
           <span className="v-text-primary">{t("showTitleToggle")}</span>
+        </label>
+        <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={val.showColoredCard}
+            onChange={(e) => onChange({ ...val, showColoredCard: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="v-text-primary">{t("showColoredCardToggle")}</span>
         </label>
         <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
           <input
@@ -576,11 +604,13 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </div>
 
           <span
-            className="inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border"
+            className={`inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border ${
+              me?.title ? "v-title-shimmer" : ""
+            }`}
             style={{
-              color: myPriv.colorHex,
-              borderColor: `${myPriv.colorHex}55`,
-              backgroundColor: `${myPriv.colorHex}18`
+              color: me?.title ? myPriv.titleColorHex : myPriv.colorHex,
+              borderColor: `${me?.title ? myPriv.titleColorHex : myPriv.colorHex}55`,
+              backgroundColor: `${me?.title ? myPriv.titleColorHex : myPriv.colorHex}18`
             }}
           >
             <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" />
@@ -611,11 +641,20 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <input
                 id="acc-new-title"
                 type="text"
+                disabled={!viewerCanEditTitle}
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
-                placeholder={t("memberTitlePlaceholder")}
-                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px]"
+                placeholder={viewerCanEditTitle ? t("memberTitlePlaceholder") : t("titleLockedNote")}
+                className={`w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px] ${
+                  !viewerCanEditTitle ? "opacity-65 cursor-not-allowed" : ""
+                }`}
               />
+              {!viewerCanEditTitle && (
+                <div className="text-[10px] v-text-muted mt-0.5 flex items-center gap-1">
+                  <Lock className="w-3 h-3 shrink-0" />
+                  <span>{t("titleLockedNote")}</span>
+                </div>
+              )}
             </div>
 
             <div>
@@ -741,6 +780,55 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Managers/Admins self Name/Card Color & Title Shimmer Color */}
+            {viewerCanEditTitle && (
+              <div className="sm:col-span-2 lg:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex items-end gap-2">
+                  <div className="flex-1 min-w-0">
+                    <ColorPickerField
+                      id="acc-name-color"
+                      label={t("memberColorLabel")}
+                      valueHex={newNameColor || myPriv.colorHex}
+                      onChangeHex={(hex) => setNewNameColor(hex.toUpperCase())}
+                      compact
+                      lang={lang}
+                    />
+                  </div>
+                  {newNameColor && (
+                    <button
+                      type="button"
+                      onClick={() => setNewNameColor("")}
+                      className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                    >
+                      {t("memberColorAuto")}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-end gap-2">
+                  <div className="flex-1 min-w-0">
+                    <ColorPickerField
+                      id="acc-title-color"
+                      label={t("titleColorLabel")}
+                      valueHex={newTitleColor || myPriv.titleColorHex}
+                      onChangeHex={(hex) => setNewTitleColor(hex.toUpperCase())}
+                      compact
+                      lang={lang}
+                    />
+                  </div>
+                  {newTitleColor && (
+                    <button
+                      type="button"
+                      onClick={() => setNewTitleColor("")}
+                      className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                    >
+                      {t("memberColorAuto")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Special Rank Badge Picker: Allowed ONLY for Managers / Supervisors Manager / Admins, NOT section-only supervisors */}
             {!isPrimaryAdmin && viewerCanStyleMembers && (
               <div className="sm:col-span-2 lg:col-span-3">
@@ -798,9 +886,6 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("membersDirectoryDesc")}</p>
             </div>
           </div>
-          {!isPrimaryAdmin && (
-            <span className="text-[10px] v-text-muted">{t("emailsHiddenNote")}</span>
-          )}
         </div>
 
         {/* Invite / Create Member Form */}
@@ -838,19 +923,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label htmlFor="m-title" className="block text-[10.5px] v-text-secondary mb-1">
-                  {t("memberTitleLabel")}
-                </label>
-                <input
-                  id="m-title"
-                  type="text"
-                  value={memberTitle}
-                  onChange={(e) => setMemberTitle(e.target.value)}
-                  placeholder={t("memberTitlePlaceholder")}
-                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px]"
-                />
-              </div>
+              {viewerCanStyleMembers && (
+                <div>
+                  <label htmlFor="m-title" className="block text-[10.5px] v-text-secondary mb-1">
+                    {t("memberTitleLabel")}
+                  </label>
+                  <input
+                    id="m-title"
+                    type="text"
+                    value={memberTitle}
+                    onChange={(e) => setMemberTitle(e.target.value)}
+                    placeholder={t("memberTitlePlaceholder")}
+                    className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px]"
+                  />
+                </div>
+              )}
 
               <div>
                 <label htmlFor="m-username" className="block text-[10.5px] v-text-secondary mb-1">
@@ -945,29 +1032,53 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Styling controls: Color + Display Toggles + Special Rank Picker (Authorized managers/admins only) */}
+            {/* Styling controls: Color + Title Color + Display Toggles + Special Rank Picker (Authorized managers/admins only) */}
             {viewerCanStyleMembers && (
               <div className="space-y-2.5 pt-2 border-t v-border">
-                <div className="flex flex-col sm:flex-row sm:items-end gap-2">
-                  <div className="flex-1 min-w-0">
-                    <ColorPickerField
-                      id="m-name-color"
-                      label={t("memberColorLabel")}
-                      valueHex={memberNameColor || "#38BDF8"}
-                      onChangeHex={(hex) => setMemberNameColor(hex.toUpperCase())}
-                      compact
-                      lang={lang}
-                    />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1 min-w-0">
+                      <ColorPickerField
+                        id="m-name-color"
+                        label={t("memberColorLabel")}
+                        valueHex={memberNameColor || "#38BDF8"}
+                        onChangeHex={(hex) => setMemberNameColor(hex.toUpperCase())}
+                        compact
+                        lang={lang}
+                      />
+                    </div>
+                    {memberNameColor && (
+                      <button
+                        type="button"
+                        onClick={() => setMemberNameColor("")}
+                        className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                      >
+                        {t("memberColorAuto")}
+                      </button>
+                    )}
                   </div>
-                  {memberNameColor && (
-                    <button
-                      type="button"
-                      onClick={() => setMemberNameColor("")}
-                      className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
-                    >
-                      {t("memberColorAuto")}
-                    </button>
-                  )}
+
+                  <div className="flex items-end gap-2">
+                    <div className="flex-1 min-w-0">
+                      <ColorPickerField
+                        id="m-title-color"
+                        label={t("titleColorLabel")}
+                        valueHex={memberTitleColor || memberNameColor || "#F59E0B"}
+                        onChangeHex={(hex) => setMemberTitleColor(hex.toUpperCase())}
+                        compact
+                        lang={lang}
+                      />
+                    </div>
+                    {memberTitleColor && (
+                      <button
+                        type="button"
+                        onClick={() => setMemberTitleColor("")}
+                        className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                      >
+                        {t("memberColorAuto")}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {renderBadgeDisplayCheckboxes(memberBadgeDisplay, setMemberBadgeDisplay)}
@@ -1164,12 +1275,13 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             return (
               <div
                 key={u.id}
-                className="rounded-xl v-surface-2 border v-border p-2.5 sm:p-3 space-y-2"
+                data-testid={`member-card-${u.id}`}
+                className="rounded-xl v-surface-2 border v-border p-2.5 sm:p-3 space-y-2 transition-colors"
                 style={
-                  isRowPrimaryAdmin || isRowSecondaryAdmin
+                  isRowPrimaryAdmin || isRowSecondaryAdmin || badgeCfg.showColoredCard
                     ? {
-                        borderColor: `${priv.colorHex}55`,
-                        backgroundColor: `${priv.colorHex}0D`
+                        borderColor: `${priv.colorHex}58`,
+                        backgroundColor: `${priv.colorHex}12`
                       }
                     : undefined
                 }
@@ -1201,7 +1313,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     </div>
 
                     <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
                         {badgeCfg.showRankIcon && (
                           <MemberRankIcon
                             rank={priv.rank}
@@ -1216,8 +1328,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           {u.name}
                         </span>
                         {badgeCfg.showTitle && u.title && (
-                          <span className="text-[10.5px] sm:text-[11px] font-medium v-text-secondary">
-                            · {u.title}
+                          <span
+                            data-testid={`member-title-${u.id}`}
+                            className="v-title-shimmer rounded-md px-1.5 py-0.5 text-[10px] sm:text-[10.5px] font-bold border leading-tight"
+                            style={{
+                              color: priv.titleColorHex,
+                              borderColor: `${priv.titleColorHex}55`,
+                              backgroundColor: `${priv.titleColorHex}18`,
+                              boxShadow: `0 0 8px ${priv.titleColorHex}22`
+                            }}
+                          >
+                            {u.title}
                           </span>
                         )}
                         {badgeCfg.showSectionIcons &&
@@ -1252,23 +1373,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                         )}
                       </div>
 
-                      {/* Clean second row: Only username / primary-admin email / assigned section names — NEVER permission warnings */}
-                      {!isRowPrimaryAdmin && (
+                      {/* Clean second row: Only username / assigned section names — emails are NEVER displayed here */}
+                      {!isRowPrimaryAdmin && (u.username || (badgeCfg.showSectionNames && assignedSecs.length > 0)) && (
                         <div className="text-[10.5px] sm:text-[11px] v-text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          {(u.username || (isPrimaryAdmin && u.email)) && (
-                            <span className="inline-flex flex-wrap items-center gap-1.5 font-mono">
-                              {u.username && <span>@{u.username}</span>}
-                              {isPrimaryAdmin && u.email && (
-                                <>
-                                  {u.username && <span aria-hidden="true">·</span>}
-                                  <span className="inline-flex items-center gap-1">
-                                    <Mail className="w-3 h-3" />
-                                    {u.email}
-                                  </span>
-                                </>
-                              )}
-                            </span>
-                          )}
+                          {u.username && <span className="font-mono">@{u.username}</span>}
                           {badgeCfg.showSectionNames && assignedSecs.length > 0 && (
                             <span className="v-text-secondary">
                               {assignedSecs
@@ -1431,31 +1539,61 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Member Custom Color + Display Options + Special Rank Emblem */}
+                    {/* Member Custom Name/Card Color + Title Shimmer Color + Display Options + Special Rank Emblem */}
                     {viewerCanStyleMembers && (
                       <div className="space-y-2.5 pt-2 border-t v-border">
-                        <div className="flex flex-col sm:flex-row sm:items-end gap-2">
-                          <div className="flex-1 min-w-0">
-                            <ColorPickerField
-                              id={`edit-color-${u.id}`}
-                              label={t("memberColorLabel")}
-                              valueHex={editUserForm.nameColor || priv.colorHex}
-                              onChangeHex={(hex) =>
-                                setEditUserForm((p) => ({ ...p, nameColor: hex.toUpperCase() }))
-                              }
-                              compact
-                              lang={lang}
-                            />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div className="flex items-end gap-2">
+                            <div className="flex-1 min-w-0">
+                              <ColorPickerField
+                                id={`edit-color-${u.id}`}
+                                label={t("memberColorLabel")}
+                                valueHex={editUserForm.nameColor || priv.colorHex}
+                                onChangeHex={(hex) =>
+                                  setEditUserForm((p) => ({ ...p, nameColor: hex.toUpperCase() }))
+                                }
+                                compact
+                                lang={lang}
+                              />
+                            </div>
+                            {editUserForm.nameColor && (
+                              <button
+                                type="button"
+                                onClick={() => setEditUserForm((p) => ({ ...p, nameColor: "" }))}
+                                className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                              >
+                                {t("memberColorAuto")}
+                              </button>
+                            )}
                           </div>
-                          {editUserForm.nameColor && (
-                            <button
-                              type="button"
-                              onClick={() => setEditUserForm((p) => ({ ...p, nameColor: "" }))}
-                              className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
-                            >
-                              {t("memberColorAuto")}
-                            </button>
-                          )}
+
+                          <div className="flex items-end gap-2">
+                            <div className="flex-1 min-w-0">
+                              <ColorPickerField
+                                id={`edit-title-color-${u.id}`}
+                                label={t("titleColorLabel")}
+                                valueHex={
+                                  editUserForm.titleColor ||
+                                  editUserForm.nameColor ||
+                                  priv.titleColorHex
+                                }
+                                onChangeHex={(hex) =>
+                                  setEditUserForm((p) => ({ ...p, titleColor: hex.toUpperCase() }))
+                                }
+                                compact
+                                lang={lang}
+                              />
+                            </div>
+                            {editUserForm.titleColor && (
+                              <button
+                                type="button"
+                                onClick={() => setEditUserForm((p) => ({ ...p, titleColor: "" }))}
+                                className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
+                              >
+                                {t("memberColorAuto")}
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {renderBadgeDisplayCheckboxes(editUserForm.badgeDisplay, (next) =>
@@ -1647,7 +1785,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           const ok = await onUpdateUser({
                             userId: u.id,
                             name: editUserForm.name.trim(),
-                            title: editUserForm.title.trim(),
+                            ...(viewerCanEditTitle
+                              ? {
+                                  title: editUserForm.title.trim(),
+                                  titleColor: editUserForm.titleColor
+                                }
+                              : {}),
                             avatar: editUserForm.avatar,
                             ...(viewerCanStyleMembers
                               ? {
