@@ -160,6 +160,16 @@ const AUDIT_ACTION_LABELS: Record<DashboardLang, Record<string, string>> = {
   }
 };
 
+function getContrastTextForBg(hex: string): string {
+  const clean = String(hex || "").replace("#", "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return "#FFFFFF";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.78 ? "#0F172A" : "#FFFFFF";
+}
+
 export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   config,
   lang,
@@ -184,6 +194,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const viewerCanEditMembers = isSiteAdmin || viewerHasFull || viewerCanManageSups;
   const viewerCanStyleMembers = canChooseMemberStyleClient(me);
   const viewerCanEditTitle = canEditMemberTitleClient(me);
+  const [activeAccountPanel, setActiveAccountPanel] = useState<
+    "none" | "invite" | "profile" | "translation"
+  >("none");
 
   const sectionsList = useMemo(() => Object.values(config.sections || {}), [config.sections]);
 
@@ -529,9 +542,75 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
   return (
     <div className="space-y-3 sm:space-y-4 max-w-5xl">
-      {/* 1. Site Admin Global Translation API Key (Primary Admin & Secondary Admin "Redhat") */}
-      {isSiteAdmin && (
-        <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3">
+      {/* Top 3-Option Action Bar (Create/Invite Member · Edit My Profile · Translation Key) */}
+      <div
+        data-testid="account-actions-bar"
+        className="flex flex-wrap items-center gap-2"
+      >
+        {viewerCanInvite && (
+          <button
+            type="button"
+            data-testid="account-opt-invite"
+            aria-expanded={activeAccountPanel === "invite"}
+            onClick={() =>
+              setActiveAccountPanel((prev) => (prev === "invite" ? "none" : "invite"))
+            }
+            className={`min-h-[34px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-xl border text-[11px] sm:text-[12px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              activeAccountPanel === "invite"
+                ? "v-accent-btn border-transparent"
+                : "v-surface v-border v-text-primary hover:opacity-90"
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            <span>{t("accountTabInvite")}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          data-testid="account-opt-profile"
+          aria-expanded={activeAccountPanel === "profile"}
+          onClick={() =>
+            setActiveAccountPanel((prev) => (prev === "profile" ? "none" : "profile"))
+          }
+          className={`min-h-[34px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-xl border text-[11px] sm:text-[12px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            activeAccountPanel === "profile"
+              ? "v-accent-btn border-transparent"
+              : "v-surface v-border v-text-primary hover:opacity-90"
+          }`}
+        >
+          <KeyRound className="w-3.5 h-3.5 shrink-0" />
+          <span>{t("accountTabEditProfile")}</span>
+        </button>
+
+        {isSiteAdmin && (
+          <button
+            type="button"
+            data-testid="account-opt-translation"
+            aria-expanded={activeAccountPanel === "translation"}
+            onClick={() =>
+              setActiveAccountPanel((prev) =>
+                prev === "translation" ? "none" : "translation"
+              )
+            }
+            className={`min-h-[34px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-xl border text-[11px] sm:text-[12px] font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              activeAccountPanel === "translation"
+                ? "v-accent-btn border-transparent"
+                : "v-surface v-border v-text-primary hover:opacity-90"
+            }`}
+          >
+            <Languages className="w-3.5 h-3.5 shrink-0" />
+            <span>{t("accountTabTranslationKey")}</span>
+          </button>
+        )}
+      </div>
+
+      {/* 1. Site Admin Global Translation API Key (Expanded when selected) */}
+      {isSiteAdmin && activeAccountPanel === "translation" && (
+        <section
+          data-testid="panel-translation-key"
+          className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
             <div className="flex items-center gap-2">
               <Languages className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
@@ -590,32 +669,43 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </section>
       )}
 
-      {/* 2. Personal Profile Card (Primary Admin sees only Name, Title, Username, Avatar, Password — NO email) */}
-      <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4" style={{ color: "var(--accent-text)" }} />
-            <div>
-              <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
-                {t("profileTitle")}
-              </h2>
-              <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("profileSubtitle")}</p>
+      {/* 2. Personal Profile Card (Expanded when selected) */}
+      {activeAccountPanel === "profile" && (
+        <section
+          data-testid="panel-edit-profile"
+          className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
+            <div className="flex items-center gap-2">
+              <KeyRound className="w-4 h-4" style={{ color: "var(--accent-text)" }} />
+              <div>
+                <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
+                  {t("profileTitle")}
+                </h2>
+                <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("profileSubtitle")}</p>
+              </div>
             </div>
-          </div>
 
-          <span
-            className="inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold"
-            style={{ color: me?.title ? myPriv.titleColorHex : myPriv.colorHex }}
-          >
-            <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" style={{ color: myPriv.colorHex }} />
             <span
-              className={me?.title ? "v-title-shimmer" : ""}
-              style={me?.title ? ({ "--title-color": myPriv.titleColorHex } as React.CSSProperties) : undefined}
+              className="inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold"
+              style={{ color: myPriv.colorHex }}
             >
-              {me?.title || myPriv.tierLabel[lang]}
+              <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" style={{ color: myPriv.colorHex }} />
+              {me?.title ? (
+                <span
+                  className="v-title-shimmer text-[10.5px] sm:text-[11px]"
+                  style={{
+                    backgroundColor: myPriv.titleColorHex,
+                    color: getContrastTextForBg(myPriv.titleColorHex)
+                  }}
+                >
+                  {me.title}
+                </span>
+              ) : (
+                <span>{myPriv.tierLabel[lang]}</span>
+              )}
             </span>
-          </span>
-        </div>
+          </div>
 
         <form onSubmit={handleSubmitProfile} className="space-y-2.5 sm:space-y-3">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
@@ -871,30 +961,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </button>
           </div>
         </form>
-      </section>
+        </section>
+      )}
 
-      {/* 3. Members Directory & Invite / Supervisor Assignment Panel */}
-      <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
-            <div>
-              <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
-                {t("membersDirectoryTitle")} ({sortedUsers.length})
-              </h2>
-              <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("membersDirectoryDesc")}</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Invite / Create Member Form */}
-        {viewerCanInvite && (
+      {/* 3. Invite / Create Member Panel (Expanded when selected) */}
+      {viewerCanInvite && activeAccountPanel === "invite" && (
+        <section
+          data-testid="panel-invite-member"
+          className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3"
+        >
           <form
             onSubmit={handleCreateMemberSubmit}
-            className="rounded-xl v-surface-2 border v-border p-3 space-y-2.5 sm:space-y-3"
+            className="space-y-2.5 sm:space-y-3"
           >
             <div
-              className="text-[12px] sm:text-[12.5px] font-bold flex items-center gap-1.5"
+              className="text-[12px] sm:text-[13.5px] font-bold flex items-center gap-1.5 pb-2 border-b v-border"
               style={{ color: "var(--accent-text)" }}
             >
               <UserPlus className="w-4 h-4" />
@@ -1233,23 +1314,38 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </button>
             </div>
           </form>
-        )}
+        </section>
+      )}
 
-        {lastCreatedCreds && (
-          <div className="rounded-xl v-ok-box p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
-            <div>
-              <strong>{lastCreatedCreds.name}</strong> ({lastCreatedCreds.username})
-            </div>
-            <button
-              type="button"
-              onClick={handleCopyCreds}
-              className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              {copiedCreds ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedCreds ? t("copiedBtn") : t("copyCredsBtn")}</span>
-            </button>
+      {lastCreatedCreds && (
+        <div className="rounded-xl v-ok-box p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+          <div>
+            <strong>{lastCreatedCreds.name}</strong> ({lastCreatedCreds.username})
           </div>
-        )}
+          <button
+            type="button"
+            onClick={handleCopyCreds}
+            className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            {copiedCreds ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copiedCreds ? t("copiedBtn") : t("copyCredsBtn")}</span>
+          </button>
+        </div>
+      )}
+
+      {/* 4. Members Directory (Always visible directly underneath the 3-option bar) */}
+      <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
+            <div>
+              <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
+                {t("membersDirectoryTitle")} ({sortedUsers.length})
+              </h2>
+              <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("membersDirectoryDesc")}</p>
+            </div>
+          </div>
+        </div>
 
         {/* Members List (Clean profiles: ZERO restricted/internal permissions text, only custom badges + assigned sections) */}
         <div data-testid="members-directory-list" className="space-y-2">
@@ -1327,17 +1423,15 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           {u.name}
                         </span>
                         {badgeCfg.showTitle && u.title && (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] sm:text-[11px] font-bold">
-                            <span className="v-text-muted" aria-hidden="true">
-                              ·
-                            </span>
-                            <span
-                              data-testid={`member-title-${u.id}`}
-                              className="v-title-shimmer"
-                              style={{ "--title-color": priv.titleColorHex } as React.CSSProperties}
-                            >
-                              {u.title}
-                            </span>
+                          <span
+                            data-testid={`member-title-${u.id}`}
+                            className="v-title-shimmer text-[10px] sm:text-[10.5px]"
+                            style={{
+                              backgroundColor: priv.titleColorHex,
+                              color: getContrastTextForBg(priv.titleColorHex)
+                            }}
+                          >
+                            {u.title}
                           </span>
                         )}
                         {badgeCfg.showSectionIcons &&
