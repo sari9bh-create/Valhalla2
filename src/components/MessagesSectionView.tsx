@@ -498,7 +498,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const isRtl = lang === "ar";
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3 sm:space-y-4">
       <SectionCardEditor
         section={section}
         lang={lang}
@@ -535,26 +535,26 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       />
 
       {isGollion && (
-        <div className="v-surface border v-border rounded-2xl p-3.5 sm:p-4 space-y-3">
+        <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-[13.5px] sm:text-[14.5px] font-bold v-text-primary">
+              <h3 className="text-[12.5px] sm:text-[14.5px] font-bold v-text-primary">
                 {t("gollionCycleTitle")}
               </h3>
-              <p className="text-[11px] v-text-muted mt-0.5">{t("gollionCycleDesc")}</p>
+              <p className="text-[10.5px] sm:text-[11px] v-text-muted mt-0.5">{t("gollionCycleDesc")}</p>
             </div>
             {gollionCycle.started && (
-              <div className="rounded-lg v-warn-box px-2.5 py-1 text-[11px] font-mono tabular-nums">
+              <div className="rounded-lg v-warn-box px-2 py-0.5 text-[10.5px] font-mono tabular-nums">
                 {t("cycleWord")} #{gollionCycle.cycleIndex + 1} · {t("dayWord")} {gollionCycle.cycleDay}
               </div>
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
             <div>
               <label
                 htmlFor="gollion-anchor-date"
-                className="block text-[11.5px] font-medium v-text-secondary mb-1"
+                className="block text-[10.5px] sm:text-[11.5px] font-medium v-text-secondary mb-1"
               >
                 {t("gollionAnchorLabel")}
               </label>
@@ -571,22 +571,22 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                     { autoSaveImmediate: true }
                   )
                 }
-                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] font-mono disabled:opacity-60"
+                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px] font-mono disabled:opacity-60"
               />
             </div>
 
-            <div className="text-[11px] v-text-muted leading-relaxed">{t("gollionAnchorNote")}</div>
+            <div className="text-[10.5px] sm:text-[11px] v-text-muted leading-relaxed">{t("gollionAnchorNote")}</div>
           </div>
         </div>
       )}
 
-      <div className="v-surface border v-border rounded-2xl p-3.5 sm:p-4 space-y-3">
+      <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-4 space-y-2.5 sm:space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <h3 className="text-[12.5px] sm:text-[15px] font-bold v-text-primary">
               {t("messagesAndTasks")} — {section.name}
             </h3>
-            <span className="text-[11px] font-mono v-text-muted tabular-nums">
+            <span className="text-[10.5px] sm:text-[11px] font-mono v-text-muted tabular-nums">
               ({filteredMessages.length} {t("ofCount")} {sectionMessages.length})
             </span>
           </div>
@@ -602,9 +602,9 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 }
                 setShowAddForm((v) => !v);
               }}
-              className="min-h-[38px] px-3 rounded-xl v-accent-btn text-[11.5px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl v-accent-btn text-[11px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              {showAddForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              {showAddForm ? <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
               <span>{showAddForm ? t("closeFormBtn") : t("addMessageBtn")}</span>
             </button>
           )}
@@ -842,7 +842,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
           <div className="relative flex-1 min-w-0">
             <Search
               className={`w-3.5 h-3.5 v-text-muted absolute ${
-                isRtl ? "right-3" : "left-3"
+                isRtl ? "right-2.5 sm:right-3" : "left-2.5 sm:left-3"
               } top-1/2 -translate-y-1/2 pointer-events-none`}
             />
             <input
@@ -851,14 +851,14 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("searchMessagesPlaceholder")}
               aria-label={t("searchMessagesPlaceholder")}
-              className={`w-full min-h-[38px] v-input rounded-xl ${
-                isRtl ? "pr-8 pl-3" : "pl-8 pr-3"
-              } py-1.5 text-[11.5px] sm:text-[12.5px]`}
+              className={`w-full min-h-[33px] sm:min-h-[38px] v-input rounded-xl ${
+                isRtl ? "pr-8 pl-2.5" : "pl-8 pr-2.5"
+              } py-1 text-[11px] sm:text-[12.5px]`}
             />
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            <div className="flex items-center v-surface-2 border v-border rounded-xl p-1 shrink-0">
+            <div className="flex items-center v-surface-2 border v-border rounded-xl p-0.5 sm:p-1 shrink-0">
               {(
                 [
                   { id: "all", label: t("filterAll") },
@@ -870,7 +870,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setStatusFilter(item.id)}
-                  className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
+                  className={`min-h-[26px] sm:min-h-[30px] px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
                     statusFilter === item.id ? "v-accent-btn" : "v-text-muted hover:opacity-80"
                   }`}
                 >
@@ -880,15 +880,15 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             </div>
 
             {!isGollion && (
-              <div className="flex items-center gap-1 v-surface-2 border v-border rounded-xl px-2 min-h-[38px] shrink-0">
-                <Filter className="w-3.5 h-3.5 v-text-muted" />
+              <div className="flex items-center gap-1 v-surface-2 border v-border rounded-xl px-2 min-h-[32px] sm:min-h-[38px] shrink-0">
+                <Filter className="w-3 h-3 sm:w-3.5 sm:h-3.5 v-text-muted" />
                 <select
                   aria-label={t("allDays")}
                   value={String(dayFilter)}
                   onChange={(e) =>
                     setDayFilter(e.target.value === "all" ? "all" : Number(e.target.value))
                   }
-                  className="bg-transparent text-[11.5px] v-text-primary focus:outline-none cursor-pointer"
+                  className="bg-transparent text-[10.5px] sm:text-[11.5px] v-text-primary focus:outline-none cursor-pointer"
                 >
                   <option value="all" style={{ backgroundColor: "var(--bg-surface)", color: "var(--text-primary)" }}>
                     {t("allDays")}
@@ -910,8 +910,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
         {/* Messages List */}
         {filteredMessages.length === 0 ? (
-          <div className="rounded-xl v-surface-2 border v-border p-6 text-center space-y-2">
-            <p className="text-[12.5px] v-text-muted">{t("noMatchingMessages")}</p>
+          <div className="rounded-xl v-surface-2 border v-border p-5 text-center space-y-2">
+            <p className="text-[12px] v-text-muted">{t("noMatchingMessages")}</p>
             <button
               type="button"
               onClick={() => {
@@ -919,13 +919,13 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                 setStatusFilter("all");
                 setDayFilter("all");
               }}
-              className="min-h-[36px] px-3 rounded-lg v-ghost-btn text-[11.5px] cursor-pointer"
+              className="min-h-[32px] px-3 rounded-lg v-ghost-btn text-[11px] cursor-pointer"
             >
               {t("resetFilters")}
             </button>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {filteredMessages.map(({ msg, nextDt }) => {
               const isExpanded = expandedId === msg.id;
               const isSelected = (expandedId || selectedId) === msg.id;
@@ -954,19 +954,19 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                       : "v-surface-2 v-border"
                   }`}
                 >
-                  <div className="p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="p-2.5 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div
                       className="min-w-0 flex-1 space-y-1 cursor-pointer"
                       onClick={() => setSelectedId(msg.id)}
                     >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
                         <span
-                          className="w-2.5 h-2.5 rounded-sm shrink-0"
+                          className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-sm shrink-0"
                           style={{ backgroundColor: msgHex }}
                           aria-hidden="true"
                         />
                         <span
-                          className={`text-[12.5px] sm:text-[13.5px] font-semibold truncate ${
+                          className={`text-[12px] sm:text-[13.5px] font-semibold truncate ${
                             msg.enabled ? "v-text-primary" : "v-text-muted line-through"
                           }`}
                         >

@@ -3,7 +3,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Crown,
   Download,
   Eye,
   EyeOff,
@@ -12,7 +11,6 @@ import {
   Mail,
   RotateCcw,
   Save,
-  Shield,
   Trash2,
   Upload,
   User,
@@ -20,17 +18,30 @@ import {
   Users
 } from "lucide-react";
 import { createTranslator } from "../i18n";
-import { AppConfig, DashboardLang, UserPermissions, UserPublic } from "../types";
-import { readAndCompressImageFile } from "../utils/clientHelpers";
+import {
+  AppConfig,
+  DashboardLang,
+  MemberRankId,
+  UserPermissions,
+  UserPublic
+} from "../types";
+import { colorNumberToHex, readAndCompressImageFile } from "../utils/clientHelpers";
 import {
   canInviteUsersClient,
   canManageSupervisorsClient,
+  getDefaultSectionIcon,
   getMemberPrivilegeMetaClient,
   hasFullAccessClient,
   isPrimaryAdminClient,
   normalizeAssignedSectionsClient,
+  normalizeMemberRankClient,
   normalizePermissionsClient
 } from "../utils/permissions";
+import {
+  MEMBER_RANK_OPTIONS,
+  MemberRankIcon,
+  SectionEmblemIcon
+} from "./RankAndSectionIcons";
 
 interface AccountSettingsViewProps {
   config: AppConfig;
@@ -40,6 +51,7 @@ interface AccountSettingsViewProps {
     newName: string;
     newTitle: string;
     newAvatar: string;
+    newRank?: MemberRankId;
     newUsername: string;
     newEmail: string;
     newPassword: string;
@@ -48,6 +60,7 @@ interface AccountSettingsViewProps {
     name: string;
     title: string;
     avatar: string;
+    rank?: MemberRankId;
     username: string;
     email: string;
     password: string;
@@ -59,6 +72,7 @@ interface AccountSettingsViewProps {
     name?: string;
     title?: string;
     avatar?: string;
+    rank?: MemberRankId;
     username?: string;
     email?: string;
     enabled?: boolean;
@@ -96,6 +110,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [newName, setNewName] = useState(me?.name || config.auth.username || "");
   const [newTitle, setNewTitle] = useState(me?.title || "");
   const [newAvatar, setNewAvatar] = useState(me?.avatar || "");
+  const [newRank, setNewRank] = useState<MemberRankId>(() =>
+    normalizeMemberRankClient(me?.rank, me?.role)
+  );
   const [newUsername, setNewUsername] = useState(me?.username || config.auth.username || "");
   const [newEmail, setNewEmail] = useState(me?.email || "");
   const [newPassword, setNewPassword] = useState("");
@@ -114,6 +131,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [memberName, setMemberName] = useState("");
   const [memberTitle, setMemberTitle] = useState("");
   const [memberAvatar, setMemberAvatar] = useState("");
+  const [memberRank, setMemberRank] = useState<MemberRankId>("star");
   const [memberUsername, setMemberUsername] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
   const [memberPassword, setMemberPassword] = useState("");
@@ -139,6 +157,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     name: string;
     title: string;
     avatar: string;
+    rank: MemberRankId;
     username: string;
     email: string;
     password: string;
@@ -148,6 +167,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     name: "",
     title: "",
     avatar: "",
+    rank: "award",
     username: "",
     email: "",
     password: "",
@@ -193,8 +213,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       setError("اسم المستخدم يجب أن يكون حرفين على الأقل.");
       return;
     }
-    if (!newEmail.trim().includes("@")) {
-      setError("أدخل بريداً إلكترونياً صالحاً لاستعادة الحساب.");
+    if (!isPrimaryAdmin && newEmail.trim() && !newEmail.trim().includes("@")) {
+      setError("أدخل بريداً إلكترونياً صالحاً أو اتركه فارغاً.");
       return;
     }
     if (newPassword && newPassword.length < 3) {
@@ -213,8 +233,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         newName: newName.trim(),
         newTitle: newTitle.trim(),
         newAvatar,
+        ...(isPrimaryAdmin ? { newRank: "shield" } : { newRank }),
         newUsername: newUsername.trim(),
-        newEmail: newEmail.trim(),
+        newEmail: isPrimaryAdmin ? "" : newEmail.trim(),
         newPassword
       });
       if (ok) {
@@ -235,6 +256,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         name: memberName.trim(),
         title: memberTitle.trim(),
         avatar: memberAvatar,
+        rank: memberRank,
         username: memberUsername.trim(),
         email: memberEmail.trim(),
         password: memberPassword,
@@ -253,6 +275,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         setMemberName("");
         setMemberTitle("");
         setMemberAvatar("");
+        setMemberRank("star");
         setMemberUsername("");
         setMemberEmail("");
         setMemberPassword("");
@@ -270,7 +293,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       `${t("appName")}:\n` +
       `${lastCreatedCreds.name}\n` +
       `Username: ${lastCreatedCreds.username}\n` +
-      `Email: ${lastCreatedCreds.email}\n` +
+      (lastCreatedCreds.email ? `Email: ${lastCreatedCreds.email}\n` : "") +
       `Password: ${lastCreatedCreds.password}`;
     await navigator.clipboard.writeText(text);
     setCopiedCreds(true);
@@ -293,6 +316,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       name: u.name,
       title: u.title || "",
       avatar: u.avatar || "",
+      rank: normalizeMemberRankClient(u.rank, u.role),
       username: u.username || "",
       email: u.email || "",
       password: "",
@@ -307,22 +331,22 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const myPriv = getMemberPrivilegeMetaClient(me);
 
   return (
-    <div className="space-y-4 max-w-5xl">
+    <div className="space-y-3 sm:space-y-4 max-w-5xl">
       {/* 1. Primary Admin Global Translation API Key */}
       {isPrimaryAdmin && (
-        <section className="v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-3">
+        <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <Languages className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
               <div>
-                <h2 className="text-[14px] sm:text-[15px] font-bold v-text-primary">
+                <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
                   {t("globalSiteKeyTitle")}
                 </h2>
-                <p className="text-[11px] v-text-muted">{t("globalSiteKeyDesc")}</p>
+                <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("globalSiteKeyDesc")}</p>
               </div>
             </div>
             {config.hasGlobalTranslationKey && (
-              <span className="inline-flex items-center gap-1 text-[11px] v-ok-box px-2.5 py-1 rounded-lg font-medium">
+              <span className="inline-flex items-center gap-1 text-[10.5px] v-ok-box px-2 py-0.5 rounded-lg font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>{t("globalKeyConfigured")}</span>
               </span>
@@ -337,7 +361,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 value={globalKeyInput}
                 onChange={(e) => setGlobalKeyInput(e.target.value)}
                 placeholder={t("globalSiteKeyPlaceholder")}
-                className="w-full min-h-[38px] v-input rounded-xl pl-9 pr-3 py-1.5 text-[12px] font-mono"
+                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-xl pl-9 pr-3 py-1 text-[11.5px] sm:text-[12px] font-mono"
               />
               <button
                 type="button"
@@ -345,7 +369,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 onClick={() => setShowGlobalKey((s) => !s)}
                 className="absolute left-2.5 top-1/2 -translate-y-1/2 v-text-muted hover:opacity-80 cursor-pointer"
               >
-                {showGlobalKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showGlobalKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
               </button>
             </div>
 
@@ -360,44 +384,45 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   setSavingGlobalKey(false);
                 }
               }}
-              className="min-h-[38px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+              className="min-h-[34px] sm:min-h-[38px] px-3.5 rounded-xl v-accent-btn disabled:opacity-50 text-[11.5px] sm:text-[12px] font-semibold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
             >
-              <Save className="w-4 h-4" />
+              <Save className="w-3.5 h-3.5" />
               <span>{savingGlobalKey ? t("saving") : t("saveGlobalKeyBtn")}</span>
             </button>
           </div>
         </section>
       )}
 
-      {/* 2. Personal Profile Card */}
-      <section className="v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b v-border">
-          <div className="flex items-center gap-2.5">
+      {/* 2. Personal Profile Card (Primary Admin sees only Name, Title, Username, Avatar, Password — NO email) */}
+      <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
+          <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4" style={{ color: "var(--accent-text)" }} />
             <div>
-              <h2 className="text-[14px] sm:text-[15px] font-bold v-text-primary">
+              <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
                 {t("profileTitle")}
               </h2>
-              <p className="text-[11px] v-text-muted">{t("profileSubtitle")}</p>
+              <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("profileSubtitle")}</p>
             </div>
           </div>
 
           <span
-            className="text-[11px] font-bold px-2.5 py-1 rounded-lg border"
+            className="inline-flex items-center gap-1.5 text-[10.5px] sm:text-[11px] font-bold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-lg border"
             style={{
               color: myPriv.colorHex,
               borderColor: `${myPriv.colorHex}55`,
               backgroundColor: `${myPriv.colorHex}18`
             }}
           >
-            {myPriv.tierLabel[lang]}
+            <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" />
+            <span>{myPriv.tierLabel[lang]}</span>
           </span>
         </div>
 
-        <form onSubmit={handleSubmitProfile} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <form onSubmit={handleSubmitProfile} className="space-y-2.5 sm:space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
             <div>
-              <label htmlFor="acc-new-name" className="block text-[11.5px] v-text-secondary mb-1">
+              <label htmlFor="acc-new-name" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                 {t("displayNameUnique")}
               </label>
               <input
@@ -406,12 +431,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
+                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px]"
               />
             </div>
 
             <div>
-              <label htmlFor="acc-new-title" className="block text-[11.5px] v-text-secondary mb-1">
+              <label htmlFor="acc-new-title" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                 {t("memberTitleLabel")}
               </label>
               <input
@@ -420,12 +445,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 placeholder={t("memberTitlePlaceholder")}
-                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
+                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px]"
               />
             </div>
 
             <div>
-              <label htmlFor="acc-new-user" className="block text-[11.5px] v-text-secondary mb-1">
+              <label htmlFor="acc-new-user" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                 {t("usernameLabel")}
               </label>
               <input
@@ -435,24 +460,25 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 required
                 value={newUsername}
                 onChange={(e) => setNewUsername(e.target.value)}
-                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] font-mono"
+                className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px] font-mono"
               />
             </div>
 
-            <div>
-              <label htmlFor="acc-new-email" className="block text-[11.5px] v-text-secondary mb-1">
-                {t("emailLabel")}
-              </label>
-              <input
-                id="acc-new-email"
-                type="email"
-                dir="ltr"
-                required
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
-              />
-            </div>
+            {!isPrimaryAdmin && (
+              <div>
+                <label htmlFor="acc-new-email" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
+                  {t("emailOptionalLabel")}
+                </label>
+                <input
+                  id="acc-new-email"
+                  type="email"
+                  dir="ltr"
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                  className="w-full min-h-[34px] sm:min-h-[38px] v-input rounded-lg px-2.5 py-1 text-[11.5px] sm:text-[12px]"
+                />
+              </div>
+            )}
 
             <div>
               <label htmlFor="acc-current-pass" className="block text-[11.5px] v-text-secondary mb-1">
@@ -545,19 +571,44 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 )}
               </div>
             </div>
+            {!isPrimaryAdmin && (
+              <div className="sm:col-span-2 lg:col-span-3">
+                <span className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
+                  {t("rankLabel")}
+                </span>
+                <div className="max-h-[136px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface-2 flex flex-wrap gap-1">
+                  {MEMBER_RANK_OPTIONS.map((opt) => {
+                    const active = newRank === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setNewRank(opt.id)}
+                        className={`min-h-[27px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                          active ? "v-accent-btn border-transparent" : "v-ghost-btn"
+                        }`}
+                      >
+                        <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
+                        <span>{t(opt.labelKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {error && (
-            <div className="rounded-lg v-err-box px-3 py-2 text-[11.5px]">{error}</div>
+            <div className="rounded-lg v-err-box px-3 py-2 text-[11px]">{error}</div>
           )}
 
           <div className="flex justify-end">
             <button
               type="submit"
               disabled={submitting}
-              className="min-h-[40px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+              className="min-h-[36px] sm:min-h-[40px] px-3.5 sm:px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[11.5px] sm:text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
-              <Save className="w-4 h-4" />
+              <Save className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>{submitting ? t("saving") : t("updateProfileBtn")}</span>
             </button>
           </div>
@@ -565,25 +616,30 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       </section>
 
       {/* 3. Members Directory & Invite / Supervisor Assignment Panel */}
-      <section className="v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-4">
-        <div className="flex items-center gap-2.5 pb-2.5 border-b v-border">
-          <Users className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
-          <div>
-            <h2 className="text-[14px] sm:text-[15px] font-bold v-text-primary">
-              {t("membersDirectoryTitle")} ({sortedUsers.length})
-            </h2>
-            <p className="text-[11px] v-text-muted">{t("membersDirectoryDesc")}</p>
+      <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 shrink-0" style={{ color: "var(--accent-text)" }} />
+            <div>
+              <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
+                {t("membersDirectoryTitle")} ({sortedUsers.length})
+              </h2>
+              <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("membersDirectoryDesc")}</p>
+            </div>
           </div>
+          {!isPrimaryAdmin && (
+            <span className="text-[10px] v-text-muted">{t("emailsHiddenNote")}</span>
+          )}
         </div>
 
         {/* Invite / Create Member Form (Primary Admin, Full Access, or Supervisor with canInviteUsers) */}
         {viewerCanInvite && (
           <form
             onSubmit={handleCreateMemberSubmit}
-            className="rounded-xl v-surface-2 border v-border p-3.5 space-y-3"
+            className="rounded-xl v-surface-2 border v-border p-3 space-y-2.5 sm:space-y-3"
           >
             <div
-              className="text-[12.5px] font-bold flex items-center gap-1.5"
+              className="text-[12px] sm:text-[12.5px] font-bold flex items-center gap-1.5"
               style={{ color: "var(--accent-text)" }}
             >
               <UserPlus className="w-4 h-4" />
@@ -591,14 +647,14 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </div>
 
             {!isPrimaryAdmin && (
-              <div className="rounded-lg v-warn-box px-3 py-2 text-[11px]">
+              <div className="rounded-lg v-warn-box px-2.5 py-1.5 text-[10.5px] sm:text-[11px]">
                 {t("inviteZeroPermNotice")}
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               <div>
-                <label htmlFor="m-name" className="block text-[11px] v-text-secondary mb-1">
+                <label htmlFor="m-name" className="block text-[10.5px] v-text-secondary mb-1">
                   {t("displayNameUnique")}
                 </label>
                 <input
@@ -607,12 +663,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   required
                   value={memberName}
                   onChange={(e) => setMemberName(e.target.value)}
-                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 text-[12px]"
+                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px]"
                 />
               </div>
 
               <div>
-                <label htmlFor="m-title" className="block text-[11px] v-text-secondary mb-1">
+                <label htmlFor="m-title" className="block text-[10.5px] v-text-secondary mb-1">
                   {t("memberTitleLabel")}
                 </label>
                 <input
@@ -621,12 +677,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   value={memberTitle}
                   onChange={(e) => setMemberTitle(e.target.value)}
                   placeholder={t("memberTitlePlaceholder")}
-                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 text-[12px]"
+                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px]"
                 />
               </div>
 
               <div>
-                <label htmlFor="m-username" className="block text-[11px] v-text-secondary mb-1">
+                <label htmlFor="m-username" className="block text-[10.5px] v-text-secondary mb-1">
                   {t("usernameLabel")}
                 </label>
                 <input
@@ -636,27 +692,26 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   required
                   value={memberUsername}
                   onChange={(e) => setMemberUsername(e.target.value)}
-                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 text-[12px] font-mono"
+                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px] font-mono"
                 />
               </div>
 
               <div>
-                <label htmlFor="m-email" className="block text-[11px] v-text-secondary mb-1">
-                  {t("emailLabel")}
+                <label htmlFor="m-email" className="block text-[10.5px] v-text-secondary mb-1">
+                  {t("emailOptionalLabel")}
                 </label>
                 <input
                   id="m-email"
                   type="email"
                   dir="ltr"
-                  required
                   value={memberEmail}
                   onChange={(e) => setMemberEmail(e.target.value)}
-                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 text-[12px]"
+                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px]"
                 />
               </div>
 
               <div>
-                <label htmlFor="m-password" className="block text-[11px] v-text-secondary mb-1">
+                <label htmlFor="m-password" className="block text-[10.5px] v-text-secondary mb-1">
                   {t("passwordLabel")}
                 </label>
                 <input
@@ -666,12 +721,12 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   required
                   value={memberPassword}
                   onChange={(e) => setMemberPassword(e.target.value)}
-                  className="w-full min-h-[36px] v-input rounded-lg px-2.5 text-[12px] font-mono"
+                  className="w-full min-h-[34px] v-input rounded-lg px-2.5 text-[11.5px] font-mono"
                 />
               </div>
 
               <div>
-                <span className="block text-[11px] v-text-secondary mb-1">
+                <span className="block text-[10.5px] v-text-secondary mb-1">
                   {t("avatarListOnlyLabel")}
                 </span>
                 <div className="flex items-center gap-2">
@@ -701,16 +756,16 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => inviteAvatarInputRef.current?.click()}
-                    className="min-h-[34px] px-2.5 rounded-lg v-ghost-btn text-[11px] flex items-center gap-1 cursor-pointer"
+                    className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] flex items-center gap-1 cursor-pointer"
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <Upload className="w-3 h-3" />
                     <span>{t("uploadAvatar")}</span>
                   </button>
                   {memberAvatar && (
                     <button
                       type="button"
                       onClick={() => setMemberAvatar("")}
-                      className="text-[11px] v-err-box px-2 py-1 rounded cursor-pointer"
+                      className="text-[10.5px] v-err-box px-2 py-1 rounded cursor-pointer"
                     >
                       {t("removeAvatar")}
                     </button>
@@ -719,13 +774,36 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Member Rank Emblem Picker */}
+            <div>
+              <span className="block text-[10.5px] v-text-secondary mb-1">{t("rankLabel")}</span>
+              <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
+                {MEMBER_RANK_OPTIONS.map((opt) => {
+                  const active = memberRank === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setMemberRank(opt.id)}
+                      className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                        active ? "v-accent-btn border-transparent" : "v-surface v-border v-text-secondary"
+                      }`}
+                    >
+                      <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
+                      <span>{t(opt.labelKey)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Only Primary Admin can assign sections & grant initial permissions on creation */}
             {isPrimaryAdmin && (
-              <div className="pt-2 border-t v-border space-y-2.5">
-                <div className="text-[11px] font-semibold v-text-secondary">
+              <div className="pt-2 border-t v-border space-y-2">
+                <div className="text-[10.5px] font-semibold v-text-secondary">
                   {t("permissionsHeading")}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10.5px]">
                   <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                     <input
                       type="checkbox"
@@ -767,12 +845,13 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 </div>
 
                 <div>
-                  <div className="text-[11px] v-text-muted mb-1.5">
+                  <div className="text-[10.5px] v-text-muted mb-1">
                     {t("assignedSectionsLabel")}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {sectionsList.map((sec) => {
                       const active = memberSections.includes(sec.id);
+                      const secHex = colorNumberToHex(sec.color);
                       return (
                         <button
                           key={sec.id}
@@ -780,11 +859,16 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           onClick={() =>
                             setMemberSections((prev) => toggleSectionInList(prev, sec.id))
                           }
-                          className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
+                          className={`min-h-[28px] px-2 rounded-lg text-[10.5px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
                             active ? "v-accent-btn border-transparent" : "v-ghost-btn"
                           }`}
                         >
-                          {sec.name}
+                          <SectionEmblemIcon
+                            icon={getDefaultSectionIcon(sec)}
+                            className="w-3 h-3"
+                            style={{ color: active ? "#ffffff" : secHex }}
+                          />
+                          <span>{sec.name}</span>
                         </button>
                       );
                     })}
@@ -797,9 +881,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <button
                 type="submit"
                 disabled={creatingMember}
-                className="min-h-[38px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[34px] sm:min-h-[38px] px-3.5 rounded-xl v-accent-btn disabled:opacity-50 text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer"
               >
-                <UserPlus className="w-4 h-4" />
+                <UserPlus className="w-3.5 h-3.5" />
                 <span>{creatingMember ? t("creatingBtn") : t("inviteBtn")}</span>
               </button>
             </div>
@@ -807,14 +891,14 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         )}
 
         {lastCreatedCreds && (
-          <div className="rounded-xl v-ok-box p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11.5px]">
+          <div className="rounded-xl v-ok-box p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
             <div>
               <strong>{lastCreatedCreds.name}</strong> ({lastCreatedCreds.username})
             </div>
             <button
               type="button"
               onClick={handleCopyCreds}
-              className="min-h-[34px] px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+              className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
             >
               {copiedCreds ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copiedCreds ? t("copiedBtn") : t("copyCredsBtn")}</span>
@@ -822,26 +906,33 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </div>
         )}
 
-        {/* Members List (Avatars shown ONLY here + Privilege-based Name Colors + Strict Admin Privacy) */}
-        <div className="space-y-2.5">
+        {/* Members List (Avatars shown ONLY here + Privilege-based Colors + Rank Emblems + Strict Admin Minimal Card + Hidden Emails) */}
+        <div className="space-y-2">
           {sortedUsers.map((u) => {
             const isRowAdmin = u.role === "admin";
             const isEditing = editingUserId === u.id;
             const priv = getMemberPrivilegeMetaClient(u);
             const assignedSecs = normalizeAssignedSectionsClient(u.assignedSections);
             const perms = normalizePermissionsClient(u.permissions, u.role);
-            const hideAdminDetails = isRowAdmin && !isPrimaryAdmin;
 
             return (
               <div
                 key={u.id}
-                className="rounded-xl v-surface-2 border v-border p-3 space-y-2.5"
+                className="rounded-xl v-surface-2 border v-border p-2.5 sm:p-3 space-y-2"
+                style={
+                  isRowAdmin
+                    ? {
+                        borderColor: `${priv.colorHex}55`,
+                        backgroundColor: `${priv.colorHex}0D`
+                      }
+                    : undefined
+                }
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-3 min-w-0">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     {/* Small Circular Member Avatar — Displayed ONLY in Members List */}
                     <div
-                      className="w-10 h-10 rounded-full overflow-hidden v-surface border-2 flex items-center justify-center shrink-0"
+                      className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden v-surface border-2 flex items-center justify-center shrink-0"
                       style={{ borderColor: priv.colorHex }}
                     >
                       {u.avatar ? (
@@ -852,10 +943,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           className="w-full h-full object-cover"
                         />
                       ) : isRowAdmin ? (
-                        <Crown className="w-4 h-4" style={{ color: priv.colorHex }} />
+                        <MemberRankIcon rank="shield" className="w-4 h-4" style={{ color: priv.colorHex }} />
                       ) : (
                         <span
-                          className="text-[13px] font-bold"
+                          className="text-[12.5px] font-bold"
                           style={{ color: priv.colorHex }}
                         >
                           {String(u.name || "?").slice(0, 1).toUpperCase()}
@@ -864,73 +955,76 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     </div>
 
                     <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <MemberRankIcon
+                          rank={priv.rank}
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: priv.colorHex }}
+                        />
                         <span
-                          className="text-[13.5px] font-bold truncate"
+                          className="text-[12.5px] sm:text-[13.5px] font-bold truncate"
                           style={{ color: priv.colorHex }}
                         >
                           {u.name}
                         </span>
                         {u.title && (
-                          <span className="text-[11px] font-medium v-text-secondary">
+                          <span className="text-[10.5px] sm:text-[11px] font-medium v-text-secondary">
                             · {u.title}
                           </span>
                         )}
-                        <span
-                          className="text-[10.5px] font-semibold"
-                          style={{ color: priv.colorHex }}
-                        >
-                          · {priv.tierLabel[lang]}
-                        </span>
-                        {!u.enabled && (
-                          <span className="text-[10.5px] text-rose-400 font-semibold">
+                        {!isRowAdmin && (
+                          <span
+                            className="text-[10px] sm:text-[10.5px] font-semibold"
+                            style={{ color: priv.colorHex }}
+                          >
+                            · {priv.tierLabel[lang]}
+                          </span>
+                        )}
+                        {!isRowAdmin && !u.enabled && (
+                          <span className="text-[10px] text-rose-400 font-semibold">
                             · ({t("disabled")})
                           </span>
                         )}
                       </div>
 
-                      {/* Admin Privacy Enforcement: NEVER show username/email for Admin unless viewer IS Primary Admin */}
-                      {hideAdminDetails ? (
-                        <div className="text-[10.5px] v-text-muted">
-                          {t("adminHiddenContact")}
-                        </div>
-                      ) : (
-                        <div className="text-[11px] v-text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          {(u.username || u.email) && (
+                      {/* Admin Row shows ONLY exclusive Gold color, Shield emblem, Name & Title — ZERO permissions, ZERO email, ZERO username */}
+                      {!isRowAdmin && (
+                        <div className="text-[10.5px] sm:text-[11px] v-text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {(u.username || (isPrimaryAdmin && u.email)) && (
                             <span className="inline-flex flex-wrap items-center gap-1.5 font-mono">
                               {u.username && <span>@{u.username}</span>}
-                              {u.username && u.email && <span aria-hidden="true">·</span>}
-                              {u.email && (
-                                <span className="inline-flex items-center gap-1">
-                                  <Mail className="w-3 h-3" />
-                                  {u.email}
-                                </span>
+                              {isPrimaryAdmin && u.email && (
+                                <>
+                                  {u.username && <span aria-hidden="true">·</span>}
+                                  <span className="inline-flex items-center gap-1">
+                                    <Mail className="w-3 h-3" />
+                                    {u.email}
+                                  </span>
+                                </>
                               )}
                             </span>
                           )}
-                          {!isRowAdmin && (
-                            <span className="v-text-secondary">
-                              {perms.fullAccess
-                                ? t("permFullAccess")
-                                : assignedSecs.length > 0
-                                ? assignedSecs
-                                    .map((sid) => config.sections?.[sid]?.name || sid)
-                                    .join(" · ")
-                                : t("zeroPermBadge")}
-                            </span>
-                          )}
+                          <span className="v-text-secondary">
+                            {perms.fullAccess
+                              ? t("permFullAccess")
+                              : assignedSecs.length > 0
+                              ? assignedSecs
+                                  .map((sid) => config.sections?.[sid]?.name || sid)
+                                  .join(" · ")
+                              : t("zeroPermBadge")}
+                          </span>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Action Controls (Only for authorized managers & never on Primary Admin) */}
-                  {!isRowAdmin && viewerCanEditMembers ? (
+                  {/* Action Controls (Only for authorized managers & NEVER on Primary Admin) */}
+                  {!isRowAdmin && viewerCanEditMembers && (
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
                       <button
                         type="button"
                         onClick={() => onUpdateUser({ userId: u.id, enabled: !u.enabled })}
-                        className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-medium cursor-pointer ${
+                        className={`min-h-[28px] sm:min-h-[32px] px-2 rounded-lg text-[10.5px] sm:text-[11px] font-medium cursor-pointer ${
                           u.enabled ? "v-ok-box" : "v-ghost-btn"
                         }`}
                       >
@@ -939,7 +1033,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => (isEditing ? setEditingUserId(null) : startEditUser(u))}
-                        className="min-h-[32px] px-2.5 rounded-lg v-accent-soft text-[11px] font-medium cursor-pointer"
+                        className="min-h-[28px] sm:min-h-[32px] px-2 rounded-lg v-accent-soft text-[10.5px] sm:text-[11px] font-medium cursor-pointer"
                       >
                         {isEditing ? t("close") : t("editPermissionsAndInfo")}
                       </button>
@@ -948,26 +1042,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           type="button"
                           aria-label={`${t("delete")} ${u.name}`}
                           onClick={() => onDeleteUser(u.id)}
-                          className="min-h-[32px] min-w-[32px] rounded-lg v-err-box flex items-center justify-center cursor-pointer"
+                          className="min-h-[28px] min-w-[28px] sm:min-h-[32px] sm:min-w-[32px] rounded-lg v-err-box flex items-center justify-center cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
-                  ) : isRowAdmin ? (
-                    <span className="inline-flex items-center gap-1 text-[11px] v-warn-box px-2.5 py-1 rounded-lg shrink-0">
-                      <Shield className="w-3.5 h-3.5" />
-                      <span>{t("adminProtectedBadge")}</span>
-                    </span>
-                  ) : null}
+                  )}
                 </div>
 
                 {/* Inline Supervisor & Permissions Editor */}
                 {isEditing && !isRowAdmin && viewerCanEditMembers && (
-                  <div className="pt-3 border-t v-border space-y-3">
+                  <div className="pt-2.5 border-t v-border space-y-2.5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                       <div>
-                        <label className="block text-[10.5px] v-text-muted mb-1">
+                        <label className="block text-[10px] v-text-muted mb-1">
                           {t("displayNameUnique")}
                         </label>
                         <input
@@ -976,11 +1065,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           onChange={(e) =>
                             setEditUserForm((p) => ({ ...p, name: e.target.value }))
                           }
-                          className="w-full min-h-[34px] v-input rounded-lg px-2 text-[11.5px]"
+                          className="w-full min-h-[32px] v-input rounded-lg px-2 text-[11px]"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10.5px] v-text-muted mb-1">
+                        <label className="block text-[10px] v-text-muted mb-1">
                           {t("memberTitleLabel")}
                         </label>
                         <input
@@ -989,11 +1078,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           onChange={(e) =>
                             setEditUserForm((p) => ({ ...p, title: e.target.value }))
                           }
-                          className="w-full min-h-[34px] v-input rounded-lg px-2 text-[11.5px]"
+                          className="w-full min-h-[32px] v-input rounded-lg px-2 text-[11px]"
                         />
                       </div>
                       <div>
-                        <label className="block text-[10.5px] v-text-muted mb-1">
+                        <label className="block text-[10px] v-text-muted mb-1">
                           {t("usernameLabel")}
                         </label>
                         <input
@@ -1003,25 +1092,27 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           onChange={(e) =>
                             setEditUserForm((p) => ({ ...p, username: e.target.value }))
                           }
-                          className="w-full min-h-[34px] v-input rounded-lg px-2 text-[11.5px] font-mono"
+                          className="w-full min-h-[32px] v-input rounded-lg px-2 text-[11px] font-mono"
                         />
                       </div>
+                      {isPrimaryAdmin && (
+                        <div>
+                          <label className="block text-[10px] v-text-muted mb-1">
+                            {t("emailOptionalLabel")}
+                          </label>
+                          <input
+                            type="email"
+                            dir="ltr"
+                            value={editUserForm.email}
+                            onChange={(e) =>
+                              setEditUserForm((p) => ({ ...p, email: e.target.value }))
+                            }
+                            className="w-full min-h-[32px] v-input rounded-lg px-2 text-[11px]"
+                          />
+                        </div>
+                      )}
                       <div>
-                        <label className="block text-[10.5px] v-text-muted mb-1">
-                          {t("emailLabel")}
-                        </label>
-                        <input
-                          type="email"
-                          dir="ltr"
-                          value={editUserForm.email}
-                          onChange={(e) =>
-                            setEditUserForm((p) => ({ ...p, email: e.target.value }))
-                          }
-                          className="w-full min-h-[34px] v-input rounded-lg px-2 text-[11.5px]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10.5px] v-text-muted mb-1">
+                        <label className="block text-[10px] v-text-muted mb-1">
                           {t("newPassLabel")}
                         </label>
                         <input
@@ -1032,11 +1123,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             setEditUserForm((p) => ({ ...p, password: e.target.value }))
                           }
                           placeholder="••••••"
-                          className="w-full min-h-[34px] v-input rounded-lg px-2 text-[11.5px] font-mono"
+                          className="w-full min-h-[32px] v-input rounded-lg px-2 text-[11px] font-mono"
                         />
                       </div>
                       <div>
-                        <span className="block text-[10.5px] v-text-muted mb-1">
+                        <span className="block text-[10px] v-text-muted mb-1">
                           {t("avatarListOnlyLabel")}
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -1058,7 +1149,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           <button
                             type="button"
                             onClick={() => editAvatarInputRef.current?.click()}
-                            className="min-h-[34px] px-2.5 rounded-lg v-ghost-btn text-[11px] cursor-pointer"
+                            className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] cursor-pointer"
                           >
                             {t("uploadAvatar")}
                           </button>
@@ -1066,7 +1157,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             <button
                               type="button"
                               onClick={() => setEditUserForm((p) => ({ ...p, avatar: "" }))}
-                              className="min-h-[34px] px-2 rounded-lg v-err-box text-[10.5px] cursor-pointer"
+                              className="min-h-[32px] px-2 rounded-lg v-err-box text-[10px] cursor-pointer"
                             >
                               {t("removeAvatar")}
                             </button>
@@ -1075,14 +1166,40 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Member Rank Emblem Picker */}
+                    <div>
+                      <span className="block text-[10.5px] font-semibold v-text-secondary mb-1">
+                        {t("rankLabel")}
+                      </span>
+                      <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
+                        {MEMBER_RANK_OPTIONS.map((opt) => {
+                          const active = editUserForm.rank === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setEditUserForm((p) => ({ ...p, rank: opt.id }))}
+                              className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                                active ? "v-accent-btn border-transparent" : "v-ghost-btn"
+                              }`}
+                            >
+                              <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
+                              <span>{t(opt.labelKey)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     {/* Section Assignment Checkboxes (Multi-member per section supported) */}
                     <div>
-                      <div className="text-[11px] font-semibold v-text-secondary mb-1.5">
+                      <div className="text-[10.5px] font-semibold v-text-secondary mb-1">
                         {t("assignedSectionsLabel")}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {sectionsList.map((sec) => {
                           const active = editUserForm.assignedSections.includes(sec.id);
+                          const secHex = colorNumberToHex(sec.color);
                           return (
                             <button
                               key={sec.id}
@@ -1093,11 +1210,16 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                   assignedSections: toggleSectionInList(p.assignedSections, sec.id)
                                 }))
                               }
-                              className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${
+                              className={`min-h-[28px] px-2 rounded-lg text-[10.5px] font-medium border flex items-center gap-1 cursor-pointer transition-colors ${
                                 active ? "v-accent-btn border-transparent" : "v-ghost-btn"
                               }`}
                             >
-                              {sec.name}
+                              <SectionEmblemIcon
+                                icon={getDefaultSectionIcon(sec)}
+                                className="w-3 h-3"
+                                style={{ color: active ? "#ffffff" : secHex }}
+                              />
+                              <span>{sec.name}</span>
                             </button>
                           );
                         })}
@@ -1106,7 +1228,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
                     {/* Full Access & Supervisor Delegation Toggles (Admin or Full-Access managers) */}
                     {(isPrimaryAdmin || viewerHasFull) && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10.5px]">
                         <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                           <input
                             type="checkbox"
@@ -1171,7 +1293,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setEditingUserId(null)}
-                        className="min-h-[34px] px-3 rounded-lg v-ghost-btn text-[11px] cursor-pointer"
+                        className="min-h-[32px] px-3 rounded-lg v-ghost-btn text-[10.5px] cursor-pointer"
                       >
                         {t("cancel")}
                       </button>
@@ -1183,8 +1305,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             name: editUserForm.name.trim(),
                             title: editUserForm.title.trim(),
                             avatar: editUserForm.avatar,
+                            rank: editUserForm.rank,
                             username: editUserForm.username.trim(),
-                            email: editUserForm.email.trim(),
+                            ...(isPrimaryAdmin ? { email: editUserForm.email.trim() } : {}),
                             assignedSections: editUserForm.assignedSections,
                             ...(isPrimaryAdmin || viewerHasFull
                               ? { permissions: editUserForm.permissions }
@@ -1193,7 +1316,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           });
                           if (ok) setEditingUserId(null);
                         }}
-                        className="min-h-[34px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11.5px] font-semibold cursor-pointer"
+                        className="min-h-[32px] px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
                       >
                         {t("save")}
                       </button>

@@ -2,7 +2,9 @@ import React, { useMemo, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Hash, Lock, Plus, Save, Send, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import { AppConfig, ChannelConfig, DashboardLang } from "../types";
-import { canManageSectionClient } from "../utils/permissions";
+import { colorNumberToHex } from "../utils/clientHelpers";
+import { canManageSectionClient, getDefaultSectionIcon } from "../utils/permissions";
+import { SectionEmblemIcon } from "./RankAndSectionIcons";
 
 interface ChannelDraft {
   name: string;
@@ -187,15 +189,15 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
-      <section className="v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3.5">
+    <div className="space-y-3 sm:space-y-4">
+      <section className="v-surface border v-border rounded-2xl p-2.5 sm:p-5 space-y-3">
         <div className="flex items-center gap-2 pb-2 border-b v-border">
           <Plus className="w-4 h-4" style={{ color: "var(--accent-text)" }} />
           <div>
-            <h2 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+            <h2 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
               {t("addDiscordChannel")}
             </h2>
-            <p className="text-[10.5px] sm:text-[11px] v-text-muted">{t("addDiscordChannelDesc")}</p>
+            <p className="text-[10px] sm:text-[11px] v-text-muted">{t("addDiscordChannelDesc")}</p>
           </div>
         </div>
 
@@ -297,24 +299,26 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
         )}
       </section>
 
-      <section className="v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
+      <section className="v-surface border v-border rounded-2xl p-2.5 sm:p-5 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Hash className="w-4 h-4" style={{ color: "var(--accent-text)" }} />
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+            <h3 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
               {t("linkedChannelsTitle")} ({config.channels.length})
             </h3>
           </div>
         </div>
 
         {config.channels.length === 0 ? (
-          <div className="rounded-xl v-surface-2 border v-border p-6 text-center text-[12px] v-text-muted">
+          <div className="rounded-xl v-surface-2 border v-border p-5 text-center text-[11.5px] v-text-muted">
             {t("noChannelsYet")}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             {config.channels.map((ch) => {
               const sec = config.sections[ch.sectionId];
+              const secHex = sec ? colorNumberToHex(sec.color) : "#5865F2";
+              const secIcon = getDefaultSectionIcon(sec || { id: ch.sectionId });
               const canManageCh = canManageSectionClient(config.currentUser, sec, ch.sectionId);
               const isExpanded = expandedId === ch.id;
               const draft = editDrafts[ch.id];
@@ -335,15 +339,22 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
               return (
                 <article
                   key={ch.id}
-                  className={`rounded-xl v-surface-2 border p-3 sm:p-3.5 space-y-3 ${
+                  className={`rounded-xl v-surface-2 border p-2.5 sm:p-3.5 space-y-2.5 ${
                     hasDraftChanges ? "border-amber-500/50" : "v-border"
                   }`}
+                  style={{ borderInlineStartWidth: "3px", borderInlineStartColor: secHex }}
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-2">
                         <span
-                          className={`text-[12.5px] sm:text-[13.5px] font-semibold truncate ${
+                          className="w-5 h-5 rounded-md flex items-center justify-center shrink-0"
+                          style={{ backgroundColor: `${secHex}22`, color: secHex }}
+                        >
+                          <SectionEmblemIcon icon={secIcon} className="w-3 h-3" />
+                        </span>
+                        <span
+                          className={`text-[12px] sm:text-[13.5px] font-semibold truncate ${
                             ch.enabled ? "v-text-primary" : "v-text-muted line-through"
                           }`}
                         >
@@ -352,12 +363,12 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                         {!canManageCh && <Lock className="w-3.5 h-3.5 v-text-muted shrink-0" />}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] sm:text-[11px] v-text-muted">
-                        <span style={{ color: "var(--accent-text)" }}>{sec?.name || ch.sectionId}</span>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] v-text-muted">
+                        <span style={{ color: secHex, fontWeight: 600 }}>{sec?.name || ch.sectionId}</span>
                         <span aria-hidden="true">·</span>
                         <span>{specificTask ? specificTask : t("allTasksShort")}</span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono truncate max-w-[190px] sm:max-w-[300px]" dir="ltr">
+                        <span className="font-mono truncate max-w-[175px] sm:max-w-[300px]" dir="ltr">
                           {ch.webhook}
                         </span>
                       </div>

@@ -23,6 +23,8 @@ import {
   getClientGollionCycleDay,
   getRiyadhNowParts
 } from "../utils/clientHelpers";
+import { getDefaultSectionIcon } from "../utils/permissions";
+import { SectionEmblemIcon } from "./RankAndSectionIcons";
 
 interface ScheduleOverviewViewProps {
   config: AppConfig;
@@ -194,62 +196,62 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   );
 
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="v-surface border v-border rounded-2xl p-3.5">
-          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5" style={{ color: "var(--accent-text)" }} />
-            <span>{t("saudiTimeTitle")}</span>
+    <div className="space-y-3 sm:space-y-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
+        <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-3.5">
+          <div className="text-[10px] sm:text-[11px] v-text-muted flex items-center gap-1.5">
+            <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: "var(--accent-text)" }} />
+            <span className="truncate">{t("saudiTimeTitle")}</span>
           </div>
-          <div className="text-[15px] sm:text-[17px] font-bold font-mono v-text-primary tabular-nums mt-1">
+          <div className="text-[13.5px] sm:text-[17px] font-bold font-mono v-text-primary tabular-nums mt-1">
             {riyadh.time12}
           </div>
-          <div className="text-[10.5px] v-text-muted mt-0.5">
+          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5">
             {riyadh.dayName} · {riyadh.dateStr}
           </div>
         </div>
 
-        <div className="v-surface border v-border rounded-2xl p-3.5">
-          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
-            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-            <span>{t("gollionCardTitle")}</span>
+        <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-3.5">
+          <div className="text-[10px] sm:text-[11px] v-text-muted flex items-center gap-1.5">
+            <RefreshCw className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" />
+            <span className="truncate">{t("gollionCardTitle")}</span>
           </div>
-          <div className="text-[15px] sm:text-[17px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--warn-text)" }}>
+          <div className="text-[13.5px] sm:text-[17px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--warn-text)" }}>
             {gollionCycle.started ? `#${gollionCycle.cycleIndex + 1} · ${t("dayWord")} ${gollionCycle.cycleDay}` : t("stopped")}
           </div>
-          <div className="text-[10.5px] v-text-muted mt-0.5">48h Cycle</div>
+          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5">48h Cycle</div>
         </div>
 
-        <div className="v-surface border v-border rounded-2xl p-3.5">
-          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
-            <Calendar className="w-3.5 h-3.5 text-emerald-500" />
-            <span>
+        <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-3.5">
+          <div className="text-[10px] sm:text-[11px] v-text-muted flex items-center gap-1.5">
+            <Calendar className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-500" />
+            <span className="truncate">
               {t("todayTasksTitle")} ({riyadh.dayName})
             </span>
           </div>
-          <div className="text-[16px] sm:text-[18px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--ok-text)" }}>
+          <div className="text-[14px] sm:text-[18px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--ok-text)" }}>
             {todaysCount}
           </div>
-          <div className="text-[10.5px] v-text-muted mt-0.5 tabular-nums">
+          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5 tabular-nums">
             Total: {upcomingQueue.length}
           </div>
         </div>
 
-        <div className="v-surface border v-border rounded-2xl p-3.5">
-          <div className="text-[11px] v-text-muted flex items-center gap-1.5">
-            <Database className="w-3.5 h-3.5 text-sky-400" />
-            <span>{t("dbCardTitle")}</span>
+        <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-3.5">
+          <div className="text-[10px] sm:text-[11px] v-text-muted flex items-center gap-1.5">
+            <Database className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-400" />
+            <span className="truncate">{t("dbCardTitle")}</span>
           </div>
-          <div className="text-[12.5px] sm:text-[13.5px] font-bold v-text-primary mt-1.5 leading-snug">
+          <div className="text-[12px] sm:text-[13.5px] font-bold v-text-primary mt-1.5 leading-snug">
             {storageMode === "local" ? "Local" : "Cloud"}
           </div>
-          <div className="text-[10.5px] v-text-muted mt-0.5 truncate" title={storageLabel}>
+          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5 truncate" title={storageLabel}>
             {storageLabel}
           </div>
         </div>
       </div>
 
-      <section className="v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
+      <section className="v-surface border v-border rounded-2xl p-2.5 sm:p-5 space-y-2.5 sm:space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
@@ -415,10 +417,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
         )}
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <section className="lg:col-span-7 v-surface border v-border rounded-2xl p-3.5 sm:p-5 space-y-3">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4">
+        <section className="lg:col-span-7 v-surface border v-border rounded-2xl p-2.5 sm:p-5 space-y-2.5 sm:space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <h3 className="text-[13.5px] sm:text-[15px] font-bold v-text-primary">
+            <h3 className="text-[13px] sm:text-[15px] font-bold v-text-primary">
               {t("upcomingQueueTitle")} ({filteredQueue.length})
             </h3>
             <div className="relative w-full sm:w-56">
@@ -433,62 +435,69 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                 onChange={(e) => setQueueQuery(e.target.value)}
                 placeholder={t("searchQueuePlaceholder")}
                 aria-label={t("searchQueuePlaceholder")}
-                className={`w-full min-h-[34px] v-input rounded-lg ${
+                className={`w-full min-h-[32px] sm:min-h-[34px] v-input rounded-lg ${
                   isRtl ? "pr-8 pl-2.5" : "pl-8 pr-2.5"
-                } py-1 text-[11.5px]`}
+                } py-1 text-[11px] sm:text-[11.5px]`}
               />
             </div>
           </div>
 
-          <div className="space-y-2 max-h-[440px] overflow-y-auto">
+          <div className="space-y-1.5 sm:space-y-2 max-h-[440px] overflow-y-auto">
             {filteredQueue.length === 0 ? (
               <div className="rounded-xl v-surface-2 border v-border p-4 text-center text-[11.5px] v-text-muted">
                 {t("noMatchingMessages")}
               </div>
             ) : (
-              filteredQueue.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onSelectSection(item.sectionId)}
-                  className="w-full text-start rounded-xl v-surface-2 hover:opacity-95 border v-border px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                >
-                  <div className="min-w-0 flex items-start gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-sm mt-1 shrink-0"
-                      style={{ backgroundColor: item.colorHex }}
-                      aria-hidden="true"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                        <span
-                          className={`text-[12px] font-semibold truncate ${
-                            item.enabled ? "v-text-primary" : "v-text-muted line-through"
-                          }`}
-                        >
-                          {item.taskName}
-                        </span>
-                        {item.enabled && !item.hasChannel && (
-                          <span className="text-[10px] font-medium" style={{ color: "var(--warn-text)" }}>
-                            · {t("noDiscordChannelBadge")}
+              filteredQueue.map((item) => {
+                const sec = config.sections[item.sectionId];
+                const secIcon = getDefaultSectionIcon(sec || { id: item.sectionId });
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onSelectSection(item.sectionId)}
+                    className="w-full text-start rounded-xl v-surface-2 hover:opacity-95 border v-border px-2.5 py-2 sm:px-3 sm:py-2.5 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    style={{ borderInlineStartWidth: "3px", borderInlineStartColor: item.colorHex }}
+                  >
+                    <div className="min-w-0 flex items-start gap-2">
+                      <span
+                        className="w-5 h-5 rounded-md flex items-center justify-center mt-0.5 shrink-0"
+                        style={{ backgroundColor: `${item.colorHex}22`, color: item.colorHex }}
+                        aria-hidden="true"
+                      >
+                        <SectionEmblemIcon icon={secIcon} className="w-3 h-3" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span
+                            className={`text-[11.5px] sm:text-[12px] font-semibold truncate ${
+                              item.enabled ? "v-text-primary" : "v-text-muted line-through"
+                            }`}
+                          >
+                            {item.taskName}
                           </span>
-                        )}
-                      </div>
-                      <div className="text-[10.5px] v-text-muted">
-                        {item.sectionName} · {item.scheduleLabel}
+                          {item.enabled && !item.hasChannel && (
+                            <span className="text-[9.5px] font-medium" style={{ color: "var(--warn-text)" }}>
+                              · {t("noDiscordChannelBadge")}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] sm:text-[10.5px] v-text-muted">
+                          {item.sectionName} · {item.scheduleLabel}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <span
-                    className={`font-mono text-[11px] tabular-nums shrink-0 ${
-                      item.enabled ? "font-semibold" : "v-text-muted"
-                    }`}
-                    style={item.enabled ? { color: "var(--ok-text)" } : undefined}
-                  >
-                    {item.enabled ? formatCountdownAr(item.nextDate, now, lang) : t("stopped")}
-                  </span>
-                </button>
-              ))
+                    <span
+                      className={`font-mono text-[10.5px] sm:text-[11px] tabular-nums shrink-0 ${
+                        item.enabled ? "font-semibold" : "v-text-muted"
+                      }`}
+                      style={item.enabled ? { color: "var(--ok-text)" } : undefined}
+                    >
+                      {item.enabled ? formatCountdownAr(item.nextDate, now, lang) : t("stopped")}
+                    </span>
+                  </button>
+                );
+              })
             )}
           </div>
         </section>

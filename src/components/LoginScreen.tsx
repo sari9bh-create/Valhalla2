@@ -105,18 +105,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const isRtl = lang === "ar";
 
   return (
-    <main className="min-h-screen w-full v-canvas flex flex-col items-center justify-center px-4 py-6 gap-4">
-      <ThemeLangSwitcher
-        lang={lang}
-        theme={theme}
-        onChangeLang={onChangeLang}
-        onChangeTheme={onChangeTheme}
-        compact
-      />
+    <main className="min-h-screen w-full v-canvas flex flex-col items-center justify-center px-3 py-4 sm:px-4 sm:py-6">
+      <div className="w-full max-w-[385px] sm:max-w-[420px] v-surface border v-border rounded-2xl p-3.5 sm:p-6 shadow-xl">
+        {/* Inline borderless Language (right) & Mode swatches (left) inside the login card itself */}
+        <div className="pb-2.5 mb-3 border-b v-border">
+          <ThemeLangSwitcher
+            lang={lang}
+            theme={theme}
+            onChangeLang={onChangeLang}
+            onChangeTheme={onChangeTheme}
+            compact
+          />
+        </div>
 
-      <div className="w-full max-w-[440px] v-surface border v-border rounded-2xl p-5 sm:p-7 shadow-xl">
-        <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-20 h-20 rounded-2xl v-surface-2 border v-border flex items-center justify-center p-1.5 mb-3 shadow-md">
+        <div className="flex flex-col items-center text-center mb-4 sm:mb-5">
+          <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-xl v-surface-2 border v-border flex items-center justify-center p-1 mb-2 shadow-sm">
             <img
               src={ALLIANCE_LOGO_PATH}
               alt="Valhalla Alliance Emblem"
@@ -124,25 +127,25 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               className="w-full h-full object-contain"
             />
           </div>
-          <h1 className="text-[17px] sm:text-[19px] font-bold v-text-primary leading-snug">
+          <h1 className="text-[15px] sm:text-[18px] font-bold v-text-primary leading-snug">
             {t("appName")}
           </h1>
-          <p className="text-[11.5px] sm:text-[12.5px] v-text-muted mt-1">{t("loginSubtitle")}</p>
+          <p className="text-[10.5px] sm:text-[12px] v-text-muted mt-0.5">{t("loginSubtitle")}</p>
         </div>
 
         {!showForgot ? (
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-3 sm:space-y-3.5">
             <div>
               <label
                 htmlFor="login-identifier"
-                className="block text-[11.5px] sm:text-[12.5px] font-medium v-text-secondary mb-1.5"
+                className="block text-[10.5px] sm:text-[12px] font-medium v-text-secondary mb-1"
               >
                 {t("identifierLabel")}
               </label>
               <div className="relative">
                 <User
-                  className={`w-4 h-4 v-text-muted absolute ${
-                    isRtl ? "right-3" : "left-3"
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 v-text-muted absolute ${
+                    isRtl ? "right-2.5 sm:right-3" : "left-2.5 sm:left-3"
                   } top-1/2 -translate-y-1/2 pointer-events-none`}
                 />
                 <input
@@ -154,9 +157,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder={t("identifierPlaceholder")}
-                  className={`w-full min-h-[42px] v-input rounded-xl ${
-                    isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
-                  } py-2 text-[12px] sm:text-[13px] transition-colors`}
+                  className={`w-full min-h-[36px] sm:min-h-[40px] v-input rounded-xl ${
+                    isRtl ? "pr-8 sm:pr-9 pl-2.5 sm:pl-3" : "pl-8 sm:pl-9 pr-2.5 sm:pr-3"
+                  } py-1.5 text-[11.5px] sm:text-[12.5px] transition-colors`}
                 />
               </div>
             </div>
@@ -164,14 +167,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <div>
               <label
                 htmlFor="login-password"
-                className="block text-[11.5px] sm:text-[12.5px] font-medium v-text-secondary mb-1.5"
+                className="block text-[10.5px] sm:text-[12px] font-medium v-text-secondary mb-1"
               >
                 {t("passwordLabel")}
               </label>
               <div className="relative">
                 <Lock
-                  className={`w-4 h-4 v-text-muted absolute ${
-                    isRtl ? "right-3" : "left-3"
+                  className={`w-3.5 h-3.5 sm:w-4 sm:h-4 v-text-muted absolute ${
+                    isRtl ? "right-2.5 sm:right-3" : "left-2.5 sm:left-3"
                   } top-1/2 -translate-y-1/2 pointer-events-none`}
                 />
                 <input
@@ -183,15 +186,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••"
-                  className={`w-full min-h-[42px] v-input rounded-xl ${
-                    isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
-                  } py-2 text-[12px] sm:text-[13px] transition-colors`}
+                  className={`w-full min-h-[36px] sm:min-h-[40px] v-input rounded-xl ${
+                    isRtl ? "pr-8 sm:pr-9 pl-2.5 sm:pl-3" : "pl-8 sm:pl-9 pr-2.5 sm:pr-3"
+                  } py-1.5 text-[11.5px] sm:text-[12.5px] transition-colors`}
                 />
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 text-[11.5px]">
-              <label className="inline-flex items-center gap-2 v-text-secondary cursor-pointer select-none">
+            <div className="flex items-center justify-between gap-2 text-[10.5px] sm:text-[11.5px]">
+              <label className="inline-flex items-center gap-1.5 v-text-secondary cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={rememberMe}
@@ -216,7 +219,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
 
             {error && (
-              <div role="alert" className="rounded-xl v-err-box px-3 py-2.5 text-[11.5px]">
+              <div role="alert" className="rounded-xl v-err-box px-2.5 py-2 text-[11px]">
                 {error}
               </div>
             )}
@@ -224,30 +227,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <button
               type="submit"
               disabled={loading || !identifier.trim() || !password}
-              className="w-full min-h-[44px] rounded-xl v-accent-btn disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-[12.5px] sm:text-[13.5px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full min-h-[38px] sm:min-h-[42px] rounded-xl v-accent-btn disabled:opacity-50 disabled:cursor-not-allowed font-semibold text-[12px] sm:text-[13px] flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              <LogIn className="w-4 h-4" />
+              <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span>{loading ? t("loginLoading") : t("loginBtn")}</span>
             </button>
 
-            <p className="pt-2 border-t v-border text-center text-[10.5px] sm:text-[11px] v-text-muted">
+            <p className="pt-2 border-t v-border text-center text-[10px] sm:text-[11px] v-text-muted">
               {t("loginFooterNote")}
             </p>
           </form>
         ) : (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between border-b v-border pb-2.5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between border-b v-border pb-2">
               <div
-                className="flex items-center gap-2 font-bold text-[13.5px]"
+                className="flex items-center gap-1.5 font-bold text-[12.5px] sm:text-[13.5px]"
                 style={{ color: "var(--accent-text)" }}
               >
-                <KeyRound className="w-4 h-4" />
+                <KeyRound className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 <span>{t("resetTitle")}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowForgot(false)}
-                className="text-[11.5px] v-text-muted hover:opacity-80 flex items-center gap-1 cursor-pointer"
+                className="text-[11px] v-text-muted hover:opacity-80 flex items-center gap-1 cursor-pointer"
               >
                 <ArrowRight className={`w-3.5 h-3.5 ${!isRtl ? "rotate-180" : ""}`} />
                 <span>{t("back")}</span>
@@ -255,15 +258,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
 
             {resetStep === "email" ? (
-              <form onSubmit={handleRequestReset} className="space-y-3">
+              <form onSubmit={handleRequestReset} className="space-y-2.5">
                 <div>
-                  <label htmlFor="reset-email" className="block text-[11.5px] v-text-secondary mb-1.5">
+                  <label htmlFor="reset-email" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                     {t("resetEmailLabel")}
                   </label>
                   <div className="relative">
                     <Mail
-                      className={`w-4 h-4 v-text-muted absolute ${
-                        isRtl ? "right-3" : "left-3"
+                      className={`w-3.5 h-3.5 sm:w-4 sm:h-4 v-text-muted absolute ${
+                        isRtl ? "right-2.5 sm:right-3" : "left-2.5 sm:left-3"
                       } top-1/2 -translate-y-1/2 pointer-events-none`}
                     />
                     <input
@@ -274,16 +277,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       value={resetEmail}
                       onChange={(e) => setResetEmail(e.target.value)}
                       placeholder="member@example.com"
-                      className={`w-full min-h-[42px] v-input rounded-xl ${
-                        isRtl ? "pr-9 pl-3" : "pl-9 pr-3"
-                      } py-2 text-[12px]`}
+                      className={`w-full min-h-[36px] sm:min-h-[40px] v-input rounded-xl ${
+                        isRtl ? "pr-8 sm:pr-9 pl-2.5" : "pl-8 sm:pl-9 pr-2.5"
+                      } py-1.5 text-[11.5px] sm:text-[12px]`}
                     />
                   </div>
                 </div>
 
                 {resetMsg && (
                   <div
-                    className={`rounded-xl px-3 py-2.5 text-[11.5px] ${
+                    className={`rounded-xl px-2.5 py-2 text-[11px] ${
                       resetMsg.type === "ok" ? "v-ok-box" : "v-err-box"
                     }`}
                   >
@@ -294,15 +297,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <button
                   type="submit"
                   disabled={resetLoading || !resetEmail.trim()}
-                  className="w-full min-h-[42px] rounded-xl v-accent-btn disabled:opacity-50 font-semibold text-[12px] cursor-pointer"
+                  className="w-full min-h-[38px] sm:min-h-[40px] rounded-xl v-accent-btn disabled:opacity-50 font-semibold text-[11.5px] sm:text-[12px] cursor-pointer"
                 >
                   {resetLoading ? t("sending") : t("sendResetCode")}
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleConfirmReset} className="space-y-3">
+              <form onSubmit={handleConfirmReset} className="space-y-2.5">
                 <div>
-                  <label htmlFor="reset-code" className="block text-[11.5px] v-text-secondary mb-1">
+                  <label htmlFor="reset-code" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                     {t("resetCodeLabel")}
                   </label>
                   <input
@@ -313,12 +316,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={resetCode}
                     onChange={(e) => setResetCode(e.target.value)}
                     placeholder="123456"
-                    className="w-full min-h-[40px] v-input rounded-xl px-3 text-[12.5px] font-mono"
+                    className="w-full min-h-[36px] sm:min-h-[40px] v-input rounded-xl px-3 text-[12px] font-mono"
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="reset-new-pass" className="block text-[11.5px] v-text-secondary mb-1">
+                  <label htmlFor="reset-new-pass" className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                     {t("resetNewPassLabel")}
                   </label>
                   <input
@@ -328,13 +331,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={resetNewPass}
                     onChange={(e) => setResetNewPass(e.target.value)}
                     placeholder="••••••"
-                    className="w-full min-h-[40px] v-input rounded-xl px-3 text-[12px]"
+                    className="w-full min-h-[36px] sm:min-h-[40px] v-input rounded-xl px-3 text-[11.5px] sm:text-[12px]"
                   />
                 </div>
 
                 {resetMsg && (
                   <div
-                    className={`rounded-xl px-3 py-2.5 text-[11.5px] ${
+                    className={`rounded-xl px-2.5 py-2 text-[11px] ${
                       resetMsg.type === "ok" ? "v-ok-box" : "v-err-box"
                     }`}
                   >
@@ -345,7 +348,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <button
                   type="submit"
                   disabled={resetLoading || !resetCode.trim() || resetNewPass.length < 3}
-                  className="w-full min-h-[42px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-[12px] cursor-pointer"
+                  className="w-full min-h-[38px] sm:min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-[11.5px] sm:text-[12px] cursor-pointer"
                 >
                   {resetLoading ? t("updating") : t("confirmResetBtn")}
                 </button>

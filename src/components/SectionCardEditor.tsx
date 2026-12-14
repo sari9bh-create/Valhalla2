@@ -20,9 +20,11 @@ import {
   extractDominantHexFromImage,
   hexToColorNumber
 } from "../utils/clientHelpers";
+import { getDefaultSectionIcon } from "../utils/permissions";
 import { ColorPickerField } from "./ColorPickerField";
 import { DiscordEmbedPreview } from "./DiscordEmbedPreview";
 import { ImageField } from "./ImageField";
+import { SECTION_ICON_OPTIONS, SectionEmblemIcon } from "./RankAndSectionIcons";
 
 interface SectionCardEditorProps {
   section: SectionConfig;
@@ -94,24 +96,29 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
     });
   };
 
+  const secIcon = getDefaultSectionIcon(section);
+
   return (
     <section
       aria-label={`${t("sectionStudioTitle")} — ${section.name}`}
-      className="v-surface border v-border rounded-2xl p-3 sm:p-4 lg:sticky lg:top-16 lg:z-20 shadow-lg space-y-2.5"
+      className="v-surface border v-border rounded-2xl p-2.5 sm:p-4 lg:sticky lg:top-16 lg:z-20 shadow-lg space-y-2.5"
+      style={{ borderInlineStartWidth: "4px", borderInlineStartColor: hexColor }}
     >
       {/* Top Studio Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b v-border">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
         <div className="flex items-center gap-2 min-w-0">
           <span
-            className="w-3 h-3 rounded-sm shrink-0"
-            style={{ backgroundColor: hexColor }}
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0"
+            style={{ backgroundColor: `${hexColor}22`, color: hexColor }}
             aria-hidden="true"
-          />
+          >
+            <SectionEmblemIcon icon={secIcon} className="w-4 h-4" />
+          </span>
           <div className="min-w-0">
-            <h2 className="text-[13.5px] sm:text-[14.5px] font-bold v-text-primary truncate">
+            <h2 className="text-[12.5px] sm:text-[14.5px] font-bold v-text-primary truncate">
               {t("sectionStudioTitle")} — {section.name}
             </h2>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] v-text-muted">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[10.5px] v-text-muted">
               <span className="truncate">{t("sectionStudioHint")}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
@@ -132,7 +139,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             aria-checked={section.enabled}
             disabled={!canEdit}
             onClick={() => canEdit && onUpdateSection({ enabled: !section.enabled })}
-            className={`min-h-[34px] px-2.5 sm:px-3 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+            className={`min-h-[30px] sm:min-h-[34px] px-2 sm:px-3 rounded-lg text-[10.5px] sm:text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
               section.enabled ? "v-ok-box" : "v-ghost-btn"
             }`}
           >
@@ -146,7 +153,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               title={deleteVerdict.reason || t("deleteSection")}
               aria-label={t("deleteSection")}
               onClick={() => deleteVerdict.allowed && onRequestDeleteSection()}
-              className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+              className={`min-h-[30px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg text-[10.5px] sm:text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
                 deleteVerdict.allowed
                   ? "v-err-box cursor-pointer hover:opacity-90"
                   : "v-ghost-btn opacity-45 cursor-not-allowed"
@@ -162,7 +169,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             onClick={() => setCollapsed((c) => !c)}
             aria-expanded={!collapsed}
             aria-label={collapsed ? t("show") : t("collapse")}
-            className="min-h-[34px] min-w-[34px] px-2 rounded-lg v-ghost-btn flex items-center gap-1 text-[11px] cursor-pointer"
+            className="min-h-[30px] min-w-[30px] sm:min-h-[34px] sm:min-w-[34px] px-2 rounded-lg v-ghost-btn flex items-center gap-1 text-[10.5px] sm:text-[11px] cursor-pointer"
           >
             {collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
             <span className="hidden sm:inline">{collapsed ? t("show") : t("collapse")}</span>
@@ -224,11 +231,39 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
               autoMatchedHint={autoMatchedColor}
               disabled={!canEdit}
               lang={lang}
+              compact
               onChangeHex={(hex) => {
                 setAutoMatchedColor(false);
                 onUpdateSection({ color: hexToColorNumber(hex) });
               }}
             />
+
+            {canEdit && (
+              <div>
+                <span className="block text-[10.5px] font-medium v-text-secondary mb-1">
+                  {t("sectionIconLabel")}
+                </span>
+                <div className="max-h-[112px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface-2 flex flex-wrap gap-1">
+                  {SECTION_ICON_OPTIONS.map((ic) => {
+                    const active = secIcon === ic;
+                    return (
+                      <button
+                        key={ic}
+                        type="button"
+                        title={ic}
+                        aria-label={ic}
+                        onClick={() => onUpdateSection({ icon: ic })}
+                        className={`w-7 h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                          active ? "v-accent-btn border-transparent" : "v-ghost-btn"
+                        }`}
+                      >
+                        <SectionEmblemIcon icon={ic} className="w-3.5 h-3.5" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-2.5 pt-0.5">
               <ImageField
