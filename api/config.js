@@ -510,7 +510,17 @@ export default async function handler(req, res) {
           : String(currentUser.email || "").trim().toLowerCase();
       const newName = String(body?.newName || currentUser.name || "").trim();
       const newTitle =
-        body?.newTitle !== undefined ? String(body.newTitle).trim() : currentUser.title || "";
+        canStyleMembers && body?.newTitle !== undefined
+          ? String(body.newTitle).trim()
+          : currentUser.title || "";
+      const newTitleColor =
+        canStyleMembers && body?.newTitleColor !== undefined
+          ? normalizeNameColor(body.newTitleColor)
+          : normalizeNameColor(currentUser.titleColor);
+      const newNameColor =
+        canStyleMembers && body?.newNameColor !== undefined
+          ? normalizeNameColor(body.newNameColor)
+          : normalizeNameColor(currentUser.nameColor);
       const newAvatar =
         body?.newAvatar !== undefined ? String(body.newAvatar).trim() : currentUser.avatar || "";
       const newRank =
@@ -563,6 +573,8 @@ export default async function handler(req, res) {
           ...u,
           name: newName,
           title: newTitle,
+          titleColor: newTitleColor,
+          nameColor: newNameColor,
           avatar: newAvatar,
           rank: newRank,
           username: newUsername,
@@ -607,7 +619,8 @@ export default async function handler(req, res) {
         return sendJson(res, 403, { ok: false, error: "ليس لديك صلاحية دعوة أو إنشاء أعضاء جدد." });
       }
       const name = String(body?.name || "").trim();
-      const title = String(body?.title || "").trim();
+      const title = canStyleMembers && body?.title !== undefined ? String(body.title).trim() : "";
+      const titleColor = canStyleMembers ? normalizeNameColor(body?.titleColor) : "";
       const username = String(body?.username || "").trim();
       const email = String(body?.email || "").trim().toLowerCase();
       const password = String(body?.password || "");
@@ -670,6 +683,7 @@ export default async function handler(req, res) {
         role: requestedRole,
         name,
         title,
+        titleColor,
         username,
         email,
         avatar,
@@ -719,7 +733,10 @@ export default async function handler(req, res) {
       }
 
       const name = body?.name !== undefined ? String(body.name).trim() : target.name;
-      const title = body?.title !== undefined ? String(body.title).trim() : target.title || "";
+      const title =
+        canStyleMembers && body?.title !== undefined
+          ? String(body.title).trim()
+          : target.title || "";
       const username = body?.username !== undefined ? String(body.username).trim() : target.username;
       const email =
         body?.email !== undefined ? String(body.email).trim().toLowerCase() : target.email || "";
@@ -786,6 +803,10 @@ export default async function handler(req, res) {
         body?.nameColor !== undefined && canStyleMembers
           ? normalizeNameColor(body.nameColor)
           : normalizeNameColor(target.nameColor);
+      const nextTitleColor =
+        body?.titleColor !== undefined && canStyleMembers
+          ? normalizeNameColor(body.titleColor)
+          : normalizeNameColor(target.titleColor);
       const nextBadgeDisplay =
         body?.badgeDisplay !== undefined && canStyleMembers
           ? normalizeBadgeDisplay(body.badgeDisplay)
@@ -799,6 +820,7 @@ export default async function handler(req, res) {
           secondaryAdminOptOut,
           name,
           title,
+          titleColor: nextTitleColor,
           username,
           email,
           avatar,
