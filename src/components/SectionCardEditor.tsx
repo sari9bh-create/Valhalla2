@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   CheckCircle2,
   ChevronDown,
@@ -69,8 +69,13 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   const [collapsed, setCollapsed] = useState(false);
   const [showAdminDefaults, setShowAdminDefaults] = useState(false);
   const [showSectionApiKey, setShowSectionApiKey] = useState(false);
+  const [draftApiKey, setDraftApiKey] = useState(section.translationApiKey || "");
   const [autoMatchedColor, setAutoMatchedColor] = useState(false);
   const hexColor = colorNumberToHex(previewColor ?? section.color);
+
+  useEffect(() => {
+    setDraftApiKey(section.translationApiKey || "");
+  }, [section.id, section.translationApiKey]);
 
   const handleImageWithAutoColor = async (field: "thumbnail" | "image", nextVal: string) => {
     if (!canEdit) return;
@@ -292,7 +297,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
 
             {/* Per-Section Supervisor Translation API Key (falls back to Admin's global key) */}
             {canEdit && (
-              <div className="rounded-xl v-surface-2 border v-border p-2.5 space-y-1.5">
+              <div className="rounded-xl v-surface-2 border v-border p-2.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label
                     htmlFor={`sec-api-key-${section.id}`}
@@ -301,21 +306,30 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                     <KeyRound className="w-3.5 h-3.5" style={{ color: "var(--accent-text)" }} />
                     <span>{t("sectionApiKeyTitle")}</span>
                   </label>
-                  <span className="text-[10px] v-text-muted">
+                  <span
+                    className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${
+                      section.translationApiKey?.trim()
+                        ? "v-ok-box"
+                        : hasGlobalTranslationKey
+                        ? "v-accent-soft"
+                        : "v-warn-box"
+                    }`}
+                  >
                     {section.translationApiKey?.trim()
                       ? t("sectionApiKeyHintActive")
                       : hasGlobalTranslationKey
-                      ? t("sectionApiKeyHintFallback")
-                      : ""}
+                      ? t("sectionApiStatusGlobal")
+                      : t("sectionApiStatusMissing")}
                   </span>
                 </div>
+
                 <div className="relative">
                   <input
                     id={`sec-api-key-${section.id}`}
                     type={showSectionApiKey ? "text" : "password"}
                     dir="ltr"
-                    value={section.translationApiKey || ""}
-                    onChange={(e) => onUpdateSection({ translationApiKey: e.target.value.trim() })}
+                    value={draftApiKey}
+                    onChange={(e) => setDraftApiKey(e.target.value)}
                     placeholder={t("sectionApiKeyPlaceholder")}
                     className="w-full min-h-[34px] v-input rounded-lg pl-8 pr-2.5 py-1 text-[11.5px] font-mono"
                   />
@@ -327,6 +341,31 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                   >
                     {showSectionApiKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                   </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!draftApiKey.trim()}
+                    onClick={() => onUpdateSection({ translationApiKey: draftApiKey.trim() })}
+                    className="min-h-[30px] px-2.5 rounded-lg v-accent-btn disabled:opacity-45 text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{t("sectionApiActivateBtn")}</span>
+                  </button>
+
+                  {(section.translationApiKey?.trim() || draftApiKey.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftApiKey("");
+                        onUpdateSection({ translationApiKey: "" });
+                      }}
+                      className="min-h-[30px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] font-medium cursor-pointer"
+                    >
+                      {t("sectionApiUseGlobalBtn")}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

@@ -6,11 +6,15 @@ import {
   Download,
   Eye,
   EyeOff,
+  History,
   KeyRound,
   Languages,
+  Lock,
   Mail,
   RotateCcw,
   Save,
+  Search,
+  ShieldAlert,
   Trash2,
   Upload,
   User,
@@ -20,23 +24,36 @@ import {
 import { createTranslator } from "../i18n";
 import {
   AppConfig,
+  BadgeDisplayConfig,
   DashboardLang,
   MemberRankId,
   UserPermissions,
-  UserPublic
+  UserPublic,
+  UserRole
 } from "../types";
-import { colorNumberToHex, readAndCompressImageFile } from "../utils/clientHelpers";
 import {
+  colorNumberToHex,
+  formatIsoDateAr,
+  readAndCompressImageFile
+} from "../utils/clientHelpers";
+import {
+  DEFAULT_BADGE_DISPLAY_CLIENT,
+  DEFAULT_USER_PERMISSIONS_CLIENT,
+  canChooseMemberStyleClient,
   canInviteUsersClient,
   canManageSupervisorsClient,
   getDefaultSectionIcon,
   getMemberPrivilegeMetaClient,
   hasFullAccessClient,
   isPrimaryAdminClient,
+  isSiteAdminClient,
   normalizeAssignedSectionsClient,
+  normalizeBadgeDisplayClient,
   normalizeMemberRankClient,
+  normalizeNameColorClient,
   normalizePermissionsClient
 } from "../utils/permissions";
+import { ColorPickerField } from "./ColorPickerField";
 import {
   MEMBER_RANK_OPTIONS,
   MemberRankIcon,
@@ -60,7 +77,10 @@ interface AccountSettingsViewProps {
     name: string;
     title: string;
     avatar: string;
+    nameColor?: string;
+    badgeDisplay?: BadgeDisplayConfig;
     rank?: MemberRankId;
+    role?: UserRole;
     username: string;
     email: string;
     password: string;
@@ -72,7 +92,10 @@ interface AccountSettingsViewProps {
     name?: string;
     title?: string;
     avatar?: string;
+    nameColor?: string;
+    badgeDisplay?: BadgeDisplayConfig;
     rank?: MemberRankId;
+    role?: UserRole;
     username?: string;
     email?: string;
     enabled?: boolean;
@@ -82,8 +105,56 @@ interface AccountSettingsViewProps {
   }) => Promise<boolean>;
   onDeleteUser: (userId: string) => Promise<boolean>;
   onUpdateGlobalTranslationKey: (apiKey: string) => Promise<boolean>;
+  onSaveSiteSnapshot: () => Promise<boolean>;
+  onRestoreSiteSnapshot: () => Promise<boolean>;
+  onClearAuditLog: () => Promise<boolean>;
   onResetDefaults: () => Promise<void>;
 }
+
+const AUDIT_ACTION_LABELS: Record<DashboardLang, Record<string, string>> = {
+  ar: {
+    login: "تسجيل دخول",
+    save_config: "تعديل الموقع",
+    create_user: "إنشاء حساب",
+    update_user: "تعديل عضو",
+    delete_user: "حذف عضو",
+    update_profile: "تعديل حساب",
+    cron_manual: "تشغيل فحص",
+    draw_heart: "سحب قلب التحالف",
+    save_site_snapshot: "حفظ نقطة استعادة",
+    restore_site_snapshot: "استعادة الموقع",
+    clear_audit_log: "تصفير السجل",
+    reset_defaults: "إعادة افتراضي"
+  },
+  en: {
+    login: "Login",
+    save_config: "Site Update",
+    create_user: "Create Member",
+    update_user: "Update Member",
+    delete_user: "Delete Member",
+    update_profile: "Update Profile",
+    cron_manual: "Manual Check",
+    draw_heart: "Heart Draw",
+    save_site_snapshot: "Save Snapshot",
+    restore_site_snapshot: "Restore Site",
+    clear_audit_log: "Clear Log",
+    reset_defaults: "Reset Defaults"
+  },
+  ru: {
+    login: "Вход",
+    save_config: "Изменение сайта",
+    create_user: "Создание",
+    update_user: "Правка участника",
+    delete_user: "Удаление",
+    update_profile: "Профиль",
+    cron_manual: "Проверка",
+    draw_heart: "Розыгрыш",
+    save_site_snapshot: "Точка восст.",
+    restore_site_snapshot: "Восстановление",
+    clear_audit_log: "Очистка",
+    reset_defaults: "Сброс"
+  }
+};
 
 export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   config,
@@ -93,15 +164,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   onUpdateUser,
   onDeleteUser,
   onUpdateGlobalTranslationKey,
+  onSaveSiteSnapshot,
+  onRestoreSiteSnapshot,
+  onClearAuditLog,
   onResetDefaults
 }) => {
   const t = createTranslator(lang);
+  const isRtl = lang === "ar";
   const me = config.currentUser;
   const isPrimaryAdmin = isPrimaryAdminClient(me);
+  const isSiteAdmin = isSiteAdminClient(me);
   const viewerHasFull = hasFullAccessClient(me);
   const viewerCanInvite = canInviteUsersClient(me);
   const viewerCanManageSups = canManageSupervisorsClient(me);
-  const viewerCanEditMembers = isPrimaryAdmin || viewerHasFull || viewerCanManageSups;
+  const viewerCanEditMembers = isSiteAdmin || viewerHasFull || viewerCanManageSups;
+  const viewerCanStyleMembers = canChooseMemberStyleClient(me);
 
   const sectionsList = useMemo(() => Object.values(config.sections || {}), [config.sections]);
 
@@ -111,7 +188,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [newTitle, setNewTitle] = useState(me?.title || "");
   const [newAvatar, setNewAvatar] = useState(me?.avatar || "");
   const [newRank, setNewRank] = useState<MemberRankId>(() =>
-    normalizeMemberRankClient(me?.rank, me?.role)
+    normalizeMemberRankClient(me?.rank, me?.role, me?.permissions, me?.assignedSections)
   );
   const [newUsername, setNewUsername] = useState(me?.username || config.auth.username || "");
   const [newEmail, setNewEmail] = useState(me?.email || "");
@@ -131,15 +208,18 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [memberName, setMemberName] = useState("");
   const [memberTitle, setMemberTitle] = useState("");
   const [memberAvatar, setMemberAvatar] = useState("");
+  const [memberNameColor, setMemberNameColor] = useState("");
+  const [memberBadgeDisplay, setMemberBadgeDisplay] = useState<BadgeDisplayConfig>({
+    ...DEFAULT_BADGE_DISPLAY_CLIENT
+  });
   const [memberRank, setMemberRank] = useState<MemberRankId>("star");
+  const [memberRole, setMemberRole] = useState<UserRole>("member");
   const [memberUsername, setMemberUsername] = useState("");
   const [memberEmail, setMemberEmail] = useState("");
   const [memberPassword, setMemberPassword] = useState("");
   const [memberSections, setMemberSections] = useState<string[]>([]);
   const [memberPerms, setMemberPerms] = useState<UserPermissions>({
-    fullAccess: false,
-    canInviteUsers: false,
-    canManageSupervisors: false
+    ...DEFAULT_USER_PERMISSIONS_CLIENT
   });
   const [creatingMember, setCreatingMember] = useState(false);
   const [lastCreatedCreds, setLastCreatedCreds] = useState<{
@@ -157,7 +237,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     name: string;
     title: string;
     avatar: string;
+    nameColor: string;
+    badgeDisplay: BadgeDisplayConfig;
     rank: MemberRankId;
+    role: UserRole;
     username: string;
     email: string;
     password: string;
@@ -167,16 +250,25 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     name: "",
     title: "",
     avatar: "",
+    nameColor: "",
+    badgeDisplay: { ...DEFAULT_BADGE_DISPLAY_CLIENT },
     rank: "award",
+    role: "member",
     username: "",
     email: "",
     password: "",
     assignedSections: [],
-    permissions: { fullAccess: false, canInviteUsers: false, canManageSupervisors: false }
+    permissions: { ...DEFAULT_USER_PERMISSIONS_CLIENT }
   });
   const editAvatarInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sort members cleanly: Primary Admin -> Full Access -> Senior Supervisors -> Supervisors -> Pending
+  // Stealth Primary Admin Vault state
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [restoringSnapshot, setRestoringSnapshot] = useState(false);
+  const [confirmRestoreSnap, setConfirmRestoreSnap] = useState(false);
+  const [auditQuery, setAuditQuery] = useState("");
+
+  // Sort members cleanly by privilege score -> name
   const sortedUsers = useMemo(() => {
     const list = [...(config.users || [])];
     list.sort((a, b) => {
@@ -187,6 +279,19 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
     });
     return list;
   }, [config.users]);
+
+  const filteredAuditLog = useMemo(() => {
+    const entries = config.auditLog || [];
+    const q = auditQuery.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(
+      (e) =>
+        String(e.actorName || "").toLowerCase().includes(q) ||
+        String(e.actorUsername || "").toLowerCase().includes(q) ||
+        String(e.action || "").toLowerCase().includes(q) ||
+        String(e.details || "").toLowerCase().includes(q)
+    );
+  }, [config.auditLog, auditQuery]);
 
   const handleCompressAvatar = async (file: File, onDone: (dataUrl: string) => void) => {
     try {
@@ -233,7 +338,11 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         newName: newName.trim(),
         newTitle: newTitle.trim(),
         newAvatar,
-        ...(isPrimaryAdmin ? { newRank: "shield" } : { newRank }),
+        ...(isPrimaryAdmin
+          ? { newRank: "shield" }
+          : viewerCanStyleMembers
+          ? { newRank }
+          : {}),
         newUsername: newUsername.trim(),
         newEmail: isPrimaryAdmin ? "" : newEmail.trim(),
         newPassword
@@ -256,14 +365,19 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         name: memberName.trim(),
         title: memberTitle.trim(),
         avatar: memberAvatar,
-        rank: memberRank,
+        ...(viewerCanStyleMembers
+          ? {
+              nameColor: memberNameColor,
+              badgeDisplay: memberBadgeDisplay,
+              rank: memberRank
+            }
+          : {}),
+        ...(isPrimaryAdmin ? { role: memberRole } : {}),
         username: memberUsername.trim(),
         email: memberEmail.trim(),
         password: memberPassword,
-        assignedSections: isPrimaryAdmin ? memberSections : [],
-        permissions: isPrimaryAdmin
-          ? memberPerms
-          : { fullAccess: false, canInviteUsers: false, canManageSupervisors: false }
+        assignedSections: isSiteAdmin ? memberSections : [],
+        permissions: isSiteAdmin ? memberPerms : { ...DEFAULT_USER_PERMISSIONS_CLIENT }
       });
       if (ok) {
         setLastCreatedCreds({
@@ -275,12 +389,15 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         setMemberName("");
         setMemberTitle("");
         setMemberAvatar("");
+        setMemberNameColor("");
+        setMemberBadgeDisplay({ ...DEFAULT_BADGE_DISPLAY_CLIENT });
         setMemberRank("star");
+        setMemberRole("member");
         setMemberUsername("");
         setMemberEmail("");
         setMemberPassword("");
         setMemberSections([]);
-        setMemberPerms({ fullAccess: false, canInviteUsers: false, canManageSupervisors: false });
+        setMemberPerms({ ...DEFAULT_USER_PERMISSIONS_CLIENT });
       }
     } finally {
       setCreatingMember(false);
@@ -316,7 +433,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       name: u.name,
       title: u.title || "",
       avatar: u.avatar || "",
-      rank: normalizeMemberRankClient(u.rank, u.role),
+      nameColor: normalizeNameColorClient(u.nameColor),
+      badgeDisplay: normalizeBadgeDisplayClient(u.badgeDisplay),
+      rank: normalizeMemberRankClient(u.rank, u.role, u.permissions, u.assignedSections),
+      role: u.role === "secondary_admin" ? "secondary_admin" : "member",
       username: u.username || "",
       email: u.email || "",
       password: "",
@@ -330,10 +450,59 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
   const myPriv = getMemberPrivilegeMetaClient(me);
 
+  const renderBadgeDisplayCheckboxes = (
+    val: BadgeDisplayConfig,
+    onChange: (next: BadgeDisplayConfig) => void
+  ) => (
+    <div className="space-y-1.5">
+      <div className="text-[10.5px] font-semibold v-text-secondary">
+        {t("displayBesideNameLabel")}
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
+        <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={val.showRankIcon}
+            onChange={(e) => onChange({ ...val, showRankIcon: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="v-text-primary">{t("showRankIconToggle")}</span>
+        </label>
+        <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={val.showTitle}
+            onChange={(e) => onChange({ ...val, showTitle: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="v-text-primary">{t("showTitleToggle")}</span>
+        </label>
+        <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={val.showSectionIcons}
+            onChange={(e) => onChange({ ...val, showSectionIcons: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="v-text-primary">{t("showSectionIconsToggle")}</span>
+        </label>
+        <label className="flex items-center gap-1.5 p-1.5 rounded-lg v-surface border v-border cursor-pointer">
+          <input
+            type="checkbox"
+            checked={val.showSectionNames}
+            onChange={(e) => onChange({ ...val, showSectionNames: e.target.checked })}
+            className="accent-[var(--accent)]"
+          />
+          <span className="v-text-primary">{t("showSectionNamesToggle")}</span>
+        </label>
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-3 sm:space-y-4 max-w-5xl">
-      {/* 1. Primary Admin Global Translation API Key */}
-      {isPrimaryAdmin && (
+      {/* 1. Site Admin Global Translation API Key (Primary Admin & Secondary Admin "Redhat") */}
+      {isSiteAdmin && (
         <section className="v-surface border v-border rounded-2xl p-3 sm:p-5 space-y-2.5 sm:space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b v-border">
             <div className="flex items-center gap-2">
@@ -415,7 +584,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             }}
           >
             <MemberRankIcon rank={myPriv.rank} className="w-3.5 h-3.5" />
-            <span>{myPriv.tierLabel[lang]}</span>
+            <span>{me?.title || myPriv.tierLabel[lang]}</span>
           </span>
         </div>
 
@@ -571,7 +740,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                 )}
               </div>
             </div>
-            {!isPrimaryAdmin && (
+
+            {/* Special Rank Badge Picker: Allowed ONLY for Managers / Supervisors Manager / Admins, NOT section-only supervisors */}
+            {!isPrimaryAdmin && viewerCanStyleMembers && (
               <div className="sm:col-span-2 lg:col-span-3">
                 <span className="block text-[10.5px] sm:text-[11.5px] v-text-secondary mb-1">
                   {t("rankLabel")}
@@ -632,7 +803,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           )}
         </div>
 
-        {/* Invite / Create Member Form (Primary Admin, Full Access, or Supervisor with canInviteUsers) */}
+        {/* Invite / Create Member Form */}
         {viewerCanInvite && (
           <form
             onSubmit={handleCreateMemberSubmit}
@@ -646,7 +817,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               <span>{t("inviteMemberTitle")}</span>
             </div>
 
-            {!isPrimaryAdmin && (
+            {!isSiteAdmin && (
               <div className="rounded-lg v-warn-box px-2.5 py-1.5 text-[10.5px] sm:text-[11px]">
                 {t("inviteZeroPermNotice")}
               </div>
@@ -774,36 +945,88 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               </div>
             </div>
 
-            {/* Member Rank Emblem Picker */}
-            <div>
-              <span className="block text-[10.5px] v-text-secondary mb-1">{t("rankLabel")}</span>
-              <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
-                {MEMBER_RANK_OPTIONS.map((opt) => {
-                  const active = memberRank === opt.id;
-                  return (
+            {/* Styling controls: Color + Display Toggles + Special Rank Picker (Authorized managers/admins only) */}
+            {viewerCanStyleMembers && (
+              <div className="space-y-2.5 pt-2 border-t v-border">
+                <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                  <div className="flex-1 min-w-0">
+                    <ColorPickerField
+                      id="m-name-color"
+                      label={t("memberColorLabel")}
+                      valueHex={memberNameColor || "#38BDF8"}
+                      onChangeHex={(hex) => setMemberNameColor(hex.toUpperCase())}
+                      compact
+                      lang={lang}
+                    />
+                  </div>
+                  {memberNameColor && (
                     <button
-                      key={opt.id}
                       type="button"
-                      onClick={() => setMemberRank(opt.id)}
-                      className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                        active ? "v-accent-btn border-transparent" : "v-surface v-border v-text-secondary"
-                      }`}
+                      onClick={() => setMemberNameColor("")}
+                      className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
                     >
-                      <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
-                      <span>{t(opt.labelKey)}</span>
+                      {t("memberColorAuto")}
                     </button>
-                  );
-                })}
-              </div>
-            </div>
+                  )}
+                </div>
 
-            {/* Only Primary Admin can assign sections & grant initial permissions on creation */}
-            {isPrimaryAdmin && (
+                {renderBadgeDisplayCheckboxes(memberBadgeDisplay, setMemberBadgeDisplay)}
+
+                <div>
+                  <span className="block text-[10.5px] v-text-secondary mb-1">{t("rankLabel")}</span>
+                  <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
+                    {MEMBER_RANK_OPTIONS.map((opt) => {
+                      const active = memberRank === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setMemberRank(opt.id)}
+                          className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                            active ? "v-accent-btn border-transparent" : "v-surface v-border v-text-secondary"
+                          }`}
+                        >
+                          <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
+                          <span>{t(opt.labelKey)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Site Admin initial permissions & sections on creation */}
+            {isSiteAdmin && (
               <div className="pt-2 border-t v-border space-y-2">
                 <div className="text-[10.5px] font-semibold v-text-secondary">
                   {t("permissionsHeading")}
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10.5px]">
+
+                {isPrimaryAdmin && (
+                  <label className="flex items-start gap-2 p-2 rounded-lg v-warn-box cursor-pointer text-[10.5px] font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={memberRole === "secondary_admin"}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setMemberRole(checked ? "secondary_admin" : "member");
+                        if (checked) {
+                          setMemberPerms({
+                            fullAccess: true,
+                            canInviteUsers: true,
+                            canManageSupervisors: true,
+                            canRunCheck: true
+                          });
+                        }
+                      }}
+                      className="mt-0.5 accent-[var(--accent)]"
+                    />
+                    <span>{t("secondaryAdminToggle")}</span>
+                  </label>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[10.5px]">
                   <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                     <input
                       type="checkbox"
@@ -813,7 +1036,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           ...p,
                           fullAccess: e.target.checked,
                           canInviteUsers: e.target.checked ? true : p.canInviteUsers,
-                          canManageSupervisors: e.target.checked ? true : p.canManageSupervisors
+                          canManageSupervisors: e.target.checked ? true : p.canManageSupervisors,
+                          canRunCheck: e.target.checked ? true : p.canRunCheck
                         }))
                       }
                       className="mt-0.5 accent-[var(--accent)]"
@@ -841,6 +1065,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       className="mt-0.5 accent-[var(--accent)]"
                     />
                     <span className="v-text-primary">{t("permCanManageSups")}</span>
+                  </label>
+                  <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={memberPerms.canRunCheck}
+                      onChange={(e) =>
+                        setMemberPerms((p) => ({ ...p, canRunCheck: e.target.checked }))
+                      }
+                      className="mt-0.5 accent-[var(--accent)]"
+                    />
+                    <span className="v-text-primary">{t("permCanRunCheck")}</span>
                   </label>
                 </div>
 
@@ -906,21 +1141,32 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </div>
         )}
 
-        {/* Members List (Avatars shown ONLY here + Privilege-based Colors + Rank Emblems + Strict Admin Minimal Card + Hidden Emails) */}
-        <div className="space-y-2">
+        {/* Members List (Clean profiles: ZERO restricted/internal permissions text, only custom badges + assigned sections) */}
+        <div data-testid="members-directory-list" className="space-y-2">
           {sortedUsers.map((u) => {
-            const isRowAdmin = u.role === "admin";
+            const isRowPrimaryAdmin = u.role === "admin";
+            const isRowSecondaryAdmin = u.role === "secondary_admin";
             const isEditing = editingUserId === u.id;
             const priv = getMemberPrivilegeMetaClient(u);
-            const assignedSecs = normalizeAssignedSectionsClient(u.assignedSections);
-            const perms = normalizePermissionsClient(u.permissions, u.role);
+            const assignedSecs = normalizeAssignedSectionsClient(u.assignedSections).filter(
+              (sid) => Boolean(config.sections?.[sid])
+            );
+            const badgeCfg = normalizeBadgeDisplayClient(u.badgeDisplay);
+            const canEditRow =
+              !isRowPrimaryAdmin &&
+              viewerCanEditMembers &&
+              (!isRowSecondaryAdmin || isPrimaryAdmin || u.id === me?.id);
+            const canToggleOrDeleteRow =
+              !isRowPrimaryAdmin &&
+              (!isRowSecondaryAdmin || isPrimaryAdmin) &&
+              u.id !== me?.id;
 
             return (
               <div
                 key={u.id}
                 className="rounded-xl v-surface-2 border v-border p-2.5 sm:p-3 space-y-2"
                 style={
-                  isRowAdmin
+                  isRowPrimaryAdmin || isRowSecondaryAdmin
                     ? {
                         borderColor: `${priv.colorHex}55`,
                         backgroundColor: `${priv.colorHex}0D`
@@ -930,7 +1176,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {/* Small Circular Member Avatar — Displayed ONLY in Members List */}
+                    {/* Small Circular Member Avatar */}
                     <div
                       className="w-9 h-9 sm:w-10 sm:h-10 rounded-full overflow-hidden v-surface border-2 flex items-center justify-center shrink-0"
                       style={{ borderColor: priv.colorHex }}
@@ -942,7 +1188,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
-                      ) : isRowAdmin ? (
+                      ) : isRowPrimaryAdmin ? (
                         <MemberRankIcon rank="shield" className="w-4 h-4" style={{ color: priv.colorHex }} />
                       ) : (
                         <span
@@ -956,39 +1202,58 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <MemberRankIcon
-                          rank={priv.rank}
-                          className="w-3.5 h-3.5 shrink-0"
-                          style={{ color: priv.colorHex }}
-                        />
+                        {badgeCfg.showRankIcon && (
+                          <MemberRankIcon
+                            rank={priv.rank}
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: priv.colorHex }}
+                          />
+                        )}
                         <span
                           className="text-[12.5px] sm:text-[13.5px] font-bold truncate"
                           style={{ color: priv.colorHex }}
                         >
                           {u.name}
                         </span>
-                        {u.title && (
+                        {badgeCfg.showTitle && u.title && (
                           <span className="text-[10.5px] sm:text-[11px] font-medium v-text-secondary">
                             · {u.title}
                           </span>
                         )}
-                        {!isRowAdmin && (
-                          <span
-                            className="text-[10px] sm:text-[10.5px] font-semibold"
-                            style={{ color: priv.colorHex }}
-                          >
-                            · {priv.tierLabel[lang]}
-                          </span>
-                        )}
-                        {!isRowAdmin && !u.enabled && (
+                        {badgeCfg.showSectionIcons &&
+                          !isRowPrimaryAdmin &&
+                          assignedSecs.length > 0 && (
+                            <span className="inline-flex items-center gap-1 ms-0.5">
+                              {assignedSecs.map((sid) => {
+                                const sec = config.sections?.[sid];
+                                if (!sec) return null;
+                                const secHex = colorNumberToHex(sec.color);
+                                return (
+                                  <span
+                                    key={sid}
+                                    title={sec.name}
+                                    aria-label={sec.name}
+                                    className="w-4 h-4 rounded flex items-center justify-center"
+                                    style={{ backgroundColor: `${secHex}22`, color: secHex }}
+                                  >
+                                    <SectionEmblemIcon
+                                      icon={getDefaultSectionIcon(sec)}
+                                      className="w-2.5 h-2.5"
+                                    />
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          )}
+                        {!isRowPrimaryAdmin && !u.enabled && (
                           <span className="text-[10px] text-rose-400 font-semibold">
                             · ({t("disabled")})
                           </span>
                         )}
                       </div>
 
-                      {/* Admin Row shows ONLY exclusive Gold color, Shield emblem, Name & Title — ZERO permissions, ZERO email, ZERO username */}
-                      {!isRowAdmin && (
+                      {/* Clean second row: Only username / primary-admin email / assigned section names — NEVER permission warnings */}
+                      {!isRowPrimaryAdmin && (
                         <div className="text-[10.5px] sm:text-[11px] v-text-muted flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           {(u.username || (isPrimaryAdmin && u.email)) && (
                             <span className="inline-flex flex-wrap items-center gap-1.5 font-mono">
@@ -1004,32 +1269,32 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                               )}
                             </span>
                           )}
-                          <span className="v-text-secondary">
-                            {perms.fullAccess
-                              ? t("permFullAccess")
-                              : assignedSecs.length > 0
-                              ? assignedSecs
-                                  .map((sid) => config.sections?.[sid]?.name || sid)
-                                  .join(" · ")
-                              : t("zeroPermBadge")}
-                          </span>
+                          {badgeCfg.showSectionNames && assignedSecs.length > 0 && (
+                            <span className="v-text-secondary">
+                              {assignedSecs
+                                .map((sid) => config.sections?.[sid]?.name || sid)
+                                .join(" · ")}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
                   </div>
 
-                  {/* Action Controls (Only for authorized managers & NEVER on Primary Admin) */}
-                  {!isRowAdmin && viewerCanEditMembers && (
+                  {/* Action Controls (Protected for Secondary Admin unless Primary Admin) */}
+                  {canEditRow && (
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0 self-end sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => onUpdateUser({ userId: u.id, enabled: !u.enabled })}
-                        className={`min-h-[28px] sm:min-h-[32px] px-2 rounded-lg text-[10.5px] sm:text-[11px] font-medium cursor-pointer ${
-                          u.enabled ? "v-ok-box" : "v-ghost-btn"
-                        }`}
-                      >
-                        {u.enabled ? t("enabled") : t("disabled")}
-                      </button>
+                      {canToggleOrDeleteRow && (
+                        <button
+                          type="button"
+                          onClick={() => onUpdateUser({ userId: u.id, enabled: !u.enabled })}
+                          className={`min-h-[28px] sm:min-h-[32px] px-2 rounded-lg text-[10.5px] sm:text-[11px] font-medium cursor-pointer ${
+                            u.enabled ? "v-ok-box" : "v-ghost-btn"
+                          }`}
+                        >
+                          {u.enabled ? t("enabled") : t("disabled")}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => (isEditing ? setEditingUserId(null) : startEditUser(u))}
@@ -1037,7 +1302,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       >
                         {isEditing ? t("close") : t("editPermissionsAndInfo")}
                       </button>
-                      {(isPrimaryAdmin || viewerHasFull) && u.id !== me?.id && (
+                      {canToggleOrDeleteRow && (isSiteAdmin || viewerHasFull) && (
                         <button
                           type="button"
                           aria-label={`${t("delete")} ${u.name}`}
@@ -1051,8 +1316,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   )}
                 </div>
 
-                {/* Inline Supervisor & Permissions Editor */}
-                {isEditing && !isRowAdmin && viewerCanEditMembers && (
+                {/* Inline Supervisor, Display, Color & Permissions Editor */}
+                {isEditing && canEditRow && (
                   <div className="pt-2.5 border-t v-border space-y-2.5">
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                       <div>
@@ -1166,32 +1431,64 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Member Rank Emblem Picker */}
-                    <div>
-                      <span className="block text-[10.5px] font-semibold v-text-secondary mb-1">
-                        {t("rankLabel")}
-                      </span>
-                      <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
-                        {MEMBER_RANK_OPTIONS.map((opt) => {
-                          const active = editUserForm.rank === opt.id;
-                          return (
+                    {/* Member Custom Color + Display Options + Special Rank Emblem */}
+                    {viewerCanStyleMembers && (
+                      <div className="space-y-2.5 pt-2 border-t v-border">
+                        <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                          <div className="flex-1 min-w-0">
+                            <ColorPickerField
+                              id={`edit-color-${u.id}`}
+                              label={t("memberColorLabel")}
+                              valueHex={editUserForm.nameColor || priv.colorHex}
+                              onChangeHex={(hex) =>
+                                setEditUserForm((p) => ({ ...p, nameColor: hex.toUpperCase() }))
+                              }
+                              compact
+                              lang={lang}
+                            />
+                          </div>
+                          {editUserForm.nameColor && (
                             <button
-                              key={opt.id}
                               type="button"
-                              onClick={() => setEditUserForm((p) => ({ ...p, rank: opt.id }))}
-                              className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
-                                active ? "v-accent-btn border-transparent" : "v-ghost-btn"
-                              }`}
+                              onClick={() => setEditUserForm((p) => ({ ...p, nameColor: "" }))}
+                              className="min-h-[32px] px-2.5 rounded-lg v-ghost-btn text-[10.5px] shrink-0 cursor-pointer"
                             >
-                              <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
-                              <span>{t(opt.labelKey)}</span>
+                              {t("memberColorAuto")}
                             </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                          )}
+                        </div>
 
-                    {/* Section Assignment Checkboxes (Multi-member per section supported) */}
+                        {renderBadgeDisplayCheckboxes(editUserForm.badgeDisplay, (next) =>
+                          setEditUserForm((p) => ({ ...p, badgeDisplay: next }))
+                        )}
+
+                        <div>
+                          <span className="block text-[10.5px] font-semibold v-text-secondary mb-1">
+                            {t("rankLabel")}
+                          </span>
+                          <div className="max-h-[132px] overflow-y-auto p-1.5 rounded-xl border v-border v-surface flex flex-wrap gap-1">
+                            {MEMBER_RANK_OPTIONS.map((opt) => {
+                              const active = editUserForm.rank === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => setEditUserForm((p) => ({ ...p, rank: opt.id }))}
+                                  className={`min-h-[26px] px-2 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                                    active ? "v-accent-btn border-transparent" : "v-ghost-btn"
+                                  }`}
+                                >
+                                  <MemberRankIcon rank={opt.id} className="w-3 h-3 shrink-0" />
+                                  <span>{t(opt.labelKey)}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Section Assignment Checkboxes */}
                     <div>
                       <div className="text-[10.5px] font-semibold v-text-secondary mb-1">
                         {t("assignedSectionsLabel")}
@@ -1226,9 +1523,36 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Full Access & Supervisor Delegation Toggles (Admin or Full-Access managers) */}
-                    {(isPrimaryAdmin || viewerHasFull) && (
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[10.5px]">
+                    {/* Primary Admin role toggle (promote/demote secondary_admin) */}
+                    {isPrimaryAdmin && !isRowPrimaryAdmin && (
+                      <label className="flex items-start gap-2 p-2 rounded-lg v-warn-box cursor-pointer text-[10.5px] font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={editUserForm.role === "secondary_admin"}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setEditUserForm((p) => ({
+                              ...p,
+                              role: checked ? "secondary_admin" : "member",
+                              permissions: checked
+                                ? {
+                                    fullAccess: true,
+                                    canInviteUsers: true,
+                                    canManageSupervisors: true,
+                                    canRunCheck: true
+                                  }
+                                : p.permissions
+                            }));
+                          }}
+                          className="mt-0.5 accent-[var(--accent)]"
+                        />
+                        <span>{t("secondaryAdminToggle")}</span>
+                      </label>
+                    )}
+
+                    {/* Full Access & Supervisor Delegation Toggles */}
+                    {(isSiteAdmin || viewerHasFull) && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[10.5px]">
                         <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                           <input
                             type="checkbox"
@@ -1244,7 +1568,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                     : p.permissions.canInviteUsers,
                                   canManageSupervisors: e.target.checked
                                     ? true
-                                    : p.permissions.canManageSupervisors
+                                    : p.permissions.canManageSupervisors,
+                                  canRunCheck: e.target.checked
+                                    ? true
+                                    : p.permissions.canRunCheck
                                 }
                               }))
                             }
@@ -1286,6 +1613,23 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           />
                           <span className="v-text-primary">{t("permCanManageSups")}</span>
                         </label>
+                        <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editUserForm.permissions.canRunCheck}
+                            onChange={(e) =>
+                              setEditUserForm((p) => ({
+                                ...p,
+                                permissions: {
+                                  ...p.permissions,
+                                  canRunCheck: e.target.checked
+                                }
+                              }))
+                            }
+                            className="mt-0.5 accent-[var(--accent)]"
+                          />
+                          <span className="v-text-primary">{t("permCanRunCheck")}</span>
+                        </label>
                       </div>
                     )}
 
@@ -1305,11 +1649,18 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             name: editUserForm.name.trim(),
                             title: editUserForm.title.trim(),
                             avatar: editUserForm.avatar,
-                            rank: editUserForm.rank,
+                            ...(viewerCanStyleMembers
+                              ? {
+                                  nameColor: editUserForm.nameColor,
+                                  badgeDisplay: editUserForm.badgeDisplay,
+                                  rank: editUserForm.rank
+                                }
+                              : {}),
+                            ...(isPrimaryAdmin ? { role: editUserForm.role } : {}),
                             username: editUserForm.username.trim(),
                             ...(isPrimaryAdmin ? { email: editUserForm.email.trim() } : {}),
                             assignedSections: editUserForm.assignedSections,
-                            ...(isPrimaryAdmin || viewerHasFull
+                            ...(isSiteAdmin || viewerHasFull
                               ? { permissions: editUserForm.permissions }
                               : {}),
                             ...(editUserForm.password ? { password: editUserForm.password } : {})
@@ -1329,7 +1680,185 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         </div>
       </section>
 
-      {/* 4. Backup & Admin-Only Reset */}
+      {/* 4. STEALTH PRIMARY-ADMIN-ONLY VAULT (100% Hidden from Secondary Admin "Redhat" & ALL supervisors) */}
+      {isPrimaryAdmin && (
+        <section
+          aria-label={t("stealthVaultTitle")}
+          className="v-surface border rounded-2xl p-3 sm:p-5 space-y-3.5"
+          style={{ borderColor: "#F59E0B66" }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b v-border">
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+              <div>
+                <h2 className="text-[13px] sm:text-[15px] font-bold text-amber-500">
+                  {t("stealthVaultTitle")}
+                </h2>
+                <p className="text-[10.5px] sm:text-[11px] v-text-muted mt-0.5">
+                  {t("stealthVaultDesc")}
+                </p>
+              </div>
+            </div>
+            <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+          </div>
+
+          {/* Hidden Baseline Snapshot Save & Exact Restore */}
+          <div className="rounded-xl v-surface-2 border v-border p-3 space-y-2.5">
+            <div className="text-[11px] v-text-secondary">
+              {config.siteSnapshotMeta?.savedAt ? (
+                <span>
+                  {t("snapshotLastSaved")}{" "}
+                  <strong className="font-mono v-text-primary">
+                    {formatIsoDateAr(config.siteSnapshotMeta.savedAt, lang)}
+                  </strong>
+                </span>
+              ) : (
+                <span>{t("snapshotNotSaved")}</span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={savingSnapshot}
+                onClick={async () => {
+                  setSavingSnapshot(true);
+                  try {
+                    await onSaveSiteSnapshot();
+                  } finally {
+                    setSavingSnapshot(false);
+                  }
+                }}
+                className="min-h-[34px] px-3 rounded-xl v-accent-btn disabled:opacity-50 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingSnapshot ? t("saving") : t("saveSnapshotBtn")}</span>
+              </button>
+
+              {!confirmRestoreSnap ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmRestoreSnap(true)}
+                  className="min-h-[34px] px-3 rounded-xl v-warn-box text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{t("restoreSnapshotBtn")}</span>
+                </button>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={restoringSnapshot}
+                    onClick={async () => {
+                      setRestoringSnapshot(true);
+                      try {
+                        await onRestoreSiteSnapshot();
+                        setConfirmRestoreSnap(false);
+                      } finally {
+                        setRestoringSnapshot(false);
+                      }
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    {restoringSnapshot ? t("saving") : t("confirmRestoreSnapshot")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRestoreSnap(false)}
+                    className="min-h-[34px] px-2.5 rounded-xl v-ghost-btn text-[11px] cursor-pointer"
+                  >
+                    {t("cancel")}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Hidden Full Login & Activity Audit Log */}
+          <div className="rounded-xl v-surface-2 border v-border p-3 space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[12px] font-bold v-text-primary">
+                <History className="w-4 h-4 text-amber-500" />
+                <span>
+                  {t("auditLogTitle")} ({filteredAuditLog.length})
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:w-56">
+                  <Search
+                    className={`w-3.5 h-3.5 v-text-muted absolute ${
+                      isRtl ? "right-2.5" : "left-2.5"
+                    } top-1/2 -translate-y-1/2 pointer-events-none`}
+                  />
+                  <input
+                    type="search"
+                    value={auditQuery}
+                    onChange={(e) => setAuditQuery(e.target.value)}
+                    placeholder={t("searchAuditPlaceholder")}
+                    className={`w-full min-h-[30px] v-input rounded-lg ${
+                      isRtl ? "pr-8 pl-2.5" : "pl-8 pr-2.5"
+                    } text-[11px]`}
+                  />
+                </div>
+                {(config.auditLog || []).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAuditLog}
+                    className="min-h-[30px] px-2.5 rounded-lg v-err-box text-[10.5px] font-medium shrink-0 cursor-pointer"
+                  >
+                    {t("clearAuditLogBtn")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {filteredAuditLog.length === 0 ? (
+              <div className="text-center py-4 text-[11px] v-text-muted">{t("auditLogEmpty")}</div>
+            ) : (
+              <div className="max-h-[300px] overflow-y-auto space-y-1.5">
+                {filteredAuditLog.map((entry) => {
+                  const actionLabel =
+                    AUDIT_ACTION_LABELS[lang]?.[entry.action] || entry.action;
+                  return (
+                    <div
+                      key={entry.id}
+                      className="rounded-lg v-surface border v-border px-2.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-amber-500">{entry.actorName}</span>
+                          {entry.actorUsername && (
+                            <span className="font-mono text-[10px] v-text-muted">
+                              @{entry.actorUsername}
+                            </span>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded v-accent-soft text-[9.5px] font-semibold">
+                            {actionLabel}
+                          </span>
+                        </div>
+                        {entry.details && (
+                          <div className="text-[10.5px] v-text-secondary break-words">
+                            {entry.details}
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        dir="ltr"
+                        className="font-mono text-[10px] v-text-muted shrink-0 tabular-nums"
+                      >
+                        {entry.riyadhTime || formatIsoDateAr(entry.at, lang)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* 5. Backup & Admin-Only Reset */}
       <section className="v-surface border v-border rounded-2xl p-4 sm:p-5 space-y-3">
         <h3 className="text-[14px] sm:text-[15px] font-bold v-text-primary">
           {t("backupResetTitle")}

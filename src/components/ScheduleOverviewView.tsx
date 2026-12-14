@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Database,
+  Lock,
   Play,
   RefreshCw,
   Search
@@ -23,7 +24,7 @@ import {
   getClientGollionCycleDay,
   getRiyadhNowParts
 } from "../utils/clientHelpers";
-import { getDefaultSectionIcon } from "../utils/permissions";
+import { canRunCheckClient, getDefaultSectionIcon } from "../utils/permissions";
 import { SectionEmblemIcon } from "./RankAndSectionIcons";
 
 interface ScheduleOverviewViewProps {
@@ -56,6 +57,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
   const t = createTranslator(lang);
   const dayShorts = DAY_SHORT_BY_LANG[lang];
   const isRtl = lang === "ar";
+  const allowRunCheck = canRunCheckClient(config.currentUser);
 
   const [now, setNow] = useState(() => new Date());
   const [copiedCronUrl, setCopiedCronUrl] = useState(false);
@@ -262,15 +264,22 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled={runningCron}
-            onClick={onRunCron}
-            className="min-h-[40px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
-          >
-            <Play className="w-4 h-4" />
-            <span>{runningCron ? t("checkingCron") : t("runCronNow")}</span>
-          </button>
+          {allowRunCheck ? (
+            <button
+              type="button"
+              disabled={runningCron}
+              onClick={onRunCron}
+              className="min-h-[40px] px-4 rounded-xl v-accent-btn disabled:opacity-50 text-[12px] font-semibold flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+            >
+              <Play className="w-4 h-4" />
+              <span>{runningCron ? t("checkingCron") : t("runCronNow")}</span>
+            </button>
+          ) : (
+            <div className="rounded-xl v-warn-box px-3 py-2 flex items-center gap-2 text-[11px] font-medium shrink-0">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("checkPermissionLocked")}</span>
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl v-surface-2 border v-border p-3 space-y-2">
