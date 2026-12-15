@@ -7,6 +7,36 @@ export interface UserPermissions {
   canInviteUsers: boolean;
   canManageSupervisors: boolean;
   canRunCheck: boolean;
+  canManageSectionsReview: boolean;
+}
+
+export type ReviewStatus = "approved" | "reviewed" | "pending_review" | "rejected";
+
+export interface PendingMessageEdit {
+  taskName: string;
+  text: string;
+  sourceLang?: "ar" | "en" | "ru";
+  autoTranslate?: boolean;
+  needsTranslation?: boolean;
+  translations?: TrilingualTranslations;
+  editedBy?: string;
+  editedByName?: string;
+  editedAt?: string;
+}
+
+export interface ReviewAlertItem {
+  id: string;
+  itemType: "weekly" | "gollion" | "heart_win" | "heart_empty";
+  messageId: string;
+  sectionId: string;
+  sectionName: string;
+  taskName: string;
+  editedBy: string;
+  editedByName: string;
+  editedAt: string;
+  status: "unread" | "resolved";
+  resolvedAt?: string;
+  resolvedByName?: string;
 }
 
 export interface BadgeDisplayConfig {
@@ -152,6 +182,10 @@ export interface SectionConfig {
   createdBy?: string;
   translationApiKey?: string;
   hasTranslationApiKey?: boolean;
+  autoTranslate?: boolean;
+  sourceLang?: "ar" | "en" | "ru";
+  needsTranslation?: boolean;
+  translations?: TrilingualTranslations;
 }
 
 export interface ChannelConfig {
@@ -162,6 +196,10 @@ export interface ChannelConfig {
   taskId: string;
   enabled: boolean;
   createdBy?: string;
+  autoTranslate?: boolean;
+  sourceLang?: "ar" | "en" | "ru";
+  needsTranslation?: boolean;
+  translations?: TrilingualTranslations;
 }
 
 export interface WinnerRecord {
@@ -191,11 +229,23 @@ export interface AllianceHeartConfig {
   defaultImage?: string;
   defaultImagesConfirmed?: boolean;
   winTemplate: string;
+  winAutoTranslate?: boolean;
+  winReviewStatus?: ReviewStatus;
+  winPendingEdit?: PendingMessageEdit | null;
+  winReviewedByName?: string;
+  winReviewedAt?: string;
+  winReviewNote?: string;
   sourceLang?: "ar" | "en" | "ru";
   needsTranslation?: boolean;
   translations?: TrilingualTranslations;
   emptyAlertTitle?: string;
   emptyAlertTemplate?: string;
+  emptyAlertAutoTranslate?: boolean;
+  emptyAlertReviewStatus?: ReviewStatus;
+  emptyAlertPendingEdit?: PendingMessageEdit | null;
+  emptyAlertReviewedByName?: string;
+  emptyAlertReviewedAt?: string;
+  emptyAlertReviewNote?: string;
   emptyAlertSourceLang?: "ar" | "en" | "ru";
   emptyAlertNeedsTranslation?: boolean;
   emptyAlertTranslations?: TrilingualTranslations;
@@ -218,6 +268,14 @@ export interface BaseScheduledMessage {
   sourceLang?: "ar" | "en" | "ru";
   translations?: TrilingualTranslations;
   needsTranslation?: boolean;
+  autoTranslate?: boolean;
+  reviewStatus?: ReviewStatus;
+  pendingInitialReview?: boolean;
+  pendingEdit?: PendingMessageEdit | null;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
   lastSentAt?: string | null;
   nextSendAt?: string | null;
 }
@@ -234,6 +292,13 @@ export interface AppConfig {
   siteName?: string;
   siteTranslationApiKey?: string;
   hasGlobalTranslationKey?: boolean;
+  reviewAlertChannelId?: string;
+  reviewAlerts?: ReviewAlertItem[];
+  reviewDispatchState?: {
+    firstPendingEventAt: string | null;
+    lastPendingEventAt: string | null;
+    lastDiscordAlertAt: string | null;
+  };
   currentUser?: UserPublic | null;
   users?: UserPublic[];
   auth: {

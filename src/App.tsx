@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  BellRing,
   CalendarClock,
   CheckCircle2,
+  ClipboardCheck,
   Hash,
   Layers,
   Lock,
@@ -27,6 +29,11 @@ import {
   SectionEmblemIcon
 } from "./components/RankAndSectionIcons";
 import { ScheduleOverviewView } from "./components/ScheduleOverviewView";
+import {
+  ReviewMessagePayload,
+  SaveSectionNamesPayload,
+  SectionsManagementView
+} from "./components/SectionsManagementView";
 import { ThemeLangSwitcher } from "./components/ThemeLangSwitcher";
 import { DAY_SHORT_BY_LANG, createTranslator, translateUi } from "./i18n";
 import {
@@ -51,6 +58,10 @@ import {
   COLOR_PRESETS,
   colorNumberToHex,
   formatTime12HourCompact,
+  getLocalizedChannelNameClient,
+  getLocalizedSectionNameClient,
+  getLocalizedSectionTitleClient,
+  getSectionSupervisorNamesClient,
   hexToColorNumber,
   resolveEffectiveCardImagesClient
 } from "./utils/clientHelpers";
@@ -59,12 +70,13 @@ import {
   canCreateSectionClient,
   canDeleteSectionClient,
   canManageSectionClient,
+  canReviewSectionsClient,
   getDefaultSectionIcon,
   getMemberPrivilegeMetaClient,
   isPrimaryAdminClient
 } from "./utils/permissions";
 
-type MainTab = "sections" | "discord" | "overview" | "account";
+type MainTab = "sections" | "discord" | "overview" | "account" | "sections_admin";
 
 interface ToastState {
   type: "success" | "error";
@@ -227,6 +239,13 @@ export default function App() {
   const [activeSectionId, setActiveSectionId] = useState<string>("arcadia");
   const [toast, setToast] = useState<ToastState | null>(null);
   const [pendingNav, setPendingNav] = useState<PendingNavigationAction | null>(null);
+  const [savingSectionReviewId, setSavingSectionReviewId] = useState<string | null>(null);
+  const [reviewingMsgId, setReviewingMsgId] = useState<string | null>(null);
+  const [polledReviewSummary, setPolledReviewSummary] = useState<{
+    pendingReviewCount: number;
+    unreadAlertsCount: number;
+  } | null>(null);
+  const lastUnreadNotifiedRef = useRef<number>(0);
 
   // Add New Section Modal
   const [showNewSectionModal, setShowNewSectionModal] = useState(false);
@@ -347,6 +366,8 @@ export default function App() {
     setLastCronResult(null);
     setCronPing(null);
     setCronSecretEnabled(false);
+    setPolledReviewSummary(null);
+    lastUnreadNotifiedRef.current = 0;
   };
 
   const persistConfig = async (
@@ -409,12 +430,13 @@ export default function App() {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
-          showToast("error", data.error || "تعذر حفظ الإعدادات.");
+          showToast("error", data.error || t("toastSaveError"));
           return false;
         }
 
         setSavedConfig(data.config);
         setStorageMode(data.storageMode || storageMode);
+        setPolledReviewSummary(null);
 
         const hasNewerLocalEdits = mutationVersionRef.current !== capturedVersion;
 
@@ -443,12 +465,14 @@ export default function App() {
           }
         }
 
-        if (!silentSuccess) {
+        if (Number(data.reviewSubmittedCount || 0) > 0) {
+          showToast("success", t("reviewSubmittedToast"));
+        } else if (!silentSuccess) {
           showToast("success", successMessage);
         }
         return true;
       } catch {
-        showToast("error", "حدث خطأ أثناء الاتصال بقاعدة البيانات.");
+        showToast("error", t("toastDbConnError"));
         return false;
       } finally {
         isSavingRef.current = false;
@@ -606,10 +630,10 @@ export default function App() {
         setCronPing(data.cronPing || null);
         setCronSecretEnabled(Boolean(data.cronSecretEnabled));
         setDirtyMessageIds(new Set());
-        showToast("success", "تم تحديث البيانات من قاعدة البيانات.");
+        showToast("success", t("toastRefreshOk"));
       }
     } catch {
-      showToast("error", "تعذر تحديث البيانات من الخادم.");
+      showToast("error", t("toastRefreshErr"));
     } finally {
       setRefreshing(false);
     }
@@ -674,7 +698,7 @@ export default function App() {
       const data = await res.json();
       if (!res.ok || !data.ok || !data.translations) {
         if (!silent) {
-          showToast("error", data.error || "تعذر ترجمة الرسالة تلقائياً.");
+          showToast("error", data.error || t("toastAutoTransErr"));
         }
         return null;
       }
@@ -684,7 +708,7 @@ export default function App() {
       };
     } catch {
       if (!payload.silent) {
-        showToast("error", "تعذر الاتصال بخدمة الترجمة التلقائية.");
+        showToast("error", t("toastAutoTransConnErr"));
       }
       return null;
     }
@@ -793,12 +817,12 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "فشل إرسال الرسالة التجريبية إلى Discord.");
+        showToast("error", data.error || t("toastTestSendErr"));
         return;
       }
-      showToast("success", "تم إرسال بطاقة Discord ثلاثية اللغات التجريبية بنجاح.");
+      showToast("success", t("toastTestSendOk"));
     } catch {
-      showToast("error", "تعذر تنفيذ الإرسال التجريبي.");
+      showToast("error", t("toastTestSendConnErr"));
     } finally {
       setTestingSendId(null);
     }
@@ -807,35 +831,38 @@ export default function App() {
   const handleTestChannel = async (ch: ChannelConfig) => {
     if (!token || !config) return;
     setTestingChannelId(ch.id);
+    const localizedChName = getLocalizedChannelNameClient(ch, lang);
     try {
       const sec = ch.sectionId ? config.sections[ch.sectionId] : undefined;
       const imgs = sec ? resolveEffectiveCardImagesClient(sec) : { thumbnail: "", image: "" };
+      const localizedSecName = sec ? getLocalizedSectionNameClient(sec, lang) : "";
+      const localizedSecTitle = sec ? getLocalizedSectionTitleClient(sec, lang) : "";
       const sectionDesc = sec
-        ? `تم ربط هذه القناة بنجاح بحدث: ${sec.name}`
-        : `قناة مستقلة جاهزة لاستقبال التنبيهات الإدارية المباشرة (بدون قسم مرتبط).`;
+        ? `${t("channelLinkedDescPrefix")} ${localizedSecName}`
+        : t("channelStandaloneTestDesc");
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
         headers: authHeaders(),
         body: JSON.stringify({
           action: "test_send",
+          sectionId: ch.sectionId || "",
           webhookUrl: ch.webhook,
-          title: sec?.title || ch.name,
-          text: `✅ اختبار اتصال قناة «${ch.name}»\n${sectionDesc}`,
+          title: localizedSecTitle || localizedChName,
+          text: `✅ ${t("channelTestTitlePrefix")} «${localizedChName}»\n${sectionDesc}`,
           color: sec?.color ?? 0x5865f2,
           thumbnail: imgs.thumbnail,
-          image: imgs.image,
-          footerText: `اختبار قناة: ${ch.name}`
+          image: imgs.image
         })
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || `فشل إرسال الاختبار لقناة ${ch.name}.`);
+        showToast("error", data.error || `${t("toastChannelTestErr")} ${localizedChName}`);
         return;
       }
-      showToast("success", `تم الإرسال بنجاح إلى قناة «${ch.name}».`);
+      showToast("success", `${t("toastChannelTestOk")} «${localizedChName}»`);
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم لاختبار القناة.");
+      showToast("error", t("toastChannelTestConnErr"));
     } finally {
       setTestingChannelId(null);
     }
@@ -854,15 +881,12 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر إرسال تنبيه انتهاء الأسماء.");
+        showToast("error", data.error || t("toastEmptyAlertErr"));
         return;
       }
-      showToast(
-        "success",
-        `تم إرسال تنبيه انتهاء أسماء قلب التحالف مباشرة إلى قناة «${data.channelName || ""}».`
-      );
+      showToast("success", `${t("toastEmptyAlertSent")} «${data.channelName || ""}»`);
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم لاختبار تنبيه انتهاء الأسماء.");
+      showToast("error", t("toastEmptyAlertConnErr"));
     } finally {
       setTestingEmptyAlert(false);
     }
@@ -881,31 +905,28 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر تنفيذ السحب.");
+        showToast("error", data.error || t("toastHeartDrawErr"));
         return;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
       const emptySuffix = data.emptyAlertSent
-        ? " · تم إرسال تنبيه انتهاء الأسماء للقناة المحددة"
+        ? ` · ${t("toastEmptyAlertSent")}`
         : data.emptyAlertError
-        ? ` · تنبيه الانتهاء: ${data.emptyAlertError}`
+        ? ` · ${data.emptyAlertError}`
         : "";
       if (sendToDiscord && data.discordError) {
-        showToast(
-          "error",
-          `تم سحب الفائز (${data.winner.name}) ونقله لقائمة الفائزين، لكن تعذر الإرسال لـ Discord: ${data.discordError}`
-        );
+        showToast("error", `${data.winner.name}: ${data.discordError}`);
       } else {
         showToast(
           "success",
           sendToDiscord
-            ? `🎉 تم سحب الفائز «${data.winner.name}» وترحيله للفائزين وإرساله إلى Discord.${emptySuffix}`
-            : `🎉 تم سحب الفائز «${data.winner.name}» ونقله من قائمة القرعة إلى قائمة الفائزين.`
+            ? `🎉 ${t("toastHeartDrawOkSent")} «${data.winner.name}»${emptySuffix}`
+            : `🎉 ${t("toastHeartDrawOkOnly")} «${data.winner.name}»`
         );
       }
     } catch {
-      showToast("error", "حدث خطأ أثناء تنفيذ السحب.");
+      showToast("error", t("toastHeartDrawErr"));
     } finally {
       setDrawingHeart(false);
     }
@@ -932,15 +953,15 @@ export default function App() {
         setDirtyMessageIds(new Set());
       }
       if (data.errorCount > 0) {
-        showToast("error", `اكتمل الفحص مع ${data.errorCount} أخطاء في إرسال Discord.`);
+        showToast("error", `${t("toastCronErrCount")} ${data.errorCount}`);
       } else if (data.sentCount > 0) {
-        showToast("success", `تم إرسال ${data.sentCount} تنبيهات مستحقة ونقلها إلى أسفل الجدول.`);
+        showToast("success", `${t("toastCronSentCount")} ${data.sentCount}`);
       } else {
-        showToast("success", "تم فحص المجدول — لا توجد مهام مستحقة في هذه الدقيقة.");
+        showToast("success", t("toastCronIdleOk"));
       }
       return data;
     } catch {
-      showToast("error", "تعذر تشغيل المجدول.");
+      showToast("error", t("toastCronFail"));
       return null;
     } finally {
       setRunningCron(false);
@@ -969,16 +990,16 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "فشل تحديث بيانات الحساب.");
+        showToast("error", data.error || t("toastProfileErr"));
         return false;
       }
       setToken(data.token);
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم تحديث بيانات حسابك الشخصي بنجاح.");
+      showToast("success", t("toastProfileOk"));
       return true;
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم لتحديث بيانات الحساب.");
+      showToast("error", t("toastProfileErr"));
       return false;
     }
   };
@@ -1008,15 +1029,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر إنشاء حساب العضو.");
+        showToast("error", data.error || t("toastUserCreateErr"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", `تم إنشاء حساب «${payload.name}» بنجاح.`);
+      showToast("success", `${t("toastUserCreated")} «${payload.name}»`);
       return true;
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم أثناء إنشاء الحساب.");
+      showToast("error", t("toastUserCreateErr"));
       return false;
     }
   };
@@ -1048,15 +1069,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر تحديث حساب العضو.");
+        showToast("error", data.error || t("toastUserUpdateErr"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم تحديث صلاحيات وبيانات العضو بنجاح.");
+      showToast("success", t("toastUserUpdated"));
       return true;
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم أثناء تحديث بيانات العضو.");
+      showToast("error", t("toastUserUpdateErr"));
       return false;
     }
   };
@@ -1072,15 +1093,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر حذف العضو.");
+        showToast("error", data.error || t("toastUserDeleteErr"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم حذف حساب العضو.");
+      showToast("success", t("toastUserDeleted"));
       return true;
     } catch {
-      showToast("error", "تعذر الاتصال بالخادم لحذف العضو.");
+      showToast("error", t("toastUserDeleteErr"));
       return false;
     }
   };
@@ -1091,7 +1112,7 @@ export default function App() {
         ...prev,
         siteTranslationApiKey: apiKey.trim()
       }),
-      "تم حفظ مفتاح الترجمة الأساسي للموقع بنجاح."
+      t("toastGlobalKeySaved")
     );
   };
 
@@ -1107,15 +1128,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر حفظ نقطة الاستعادة.");
+        showToast("error", data.error || t("toastSaveError"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم حفظ نقطة استعادة الموقع السرية بنجاح.");
+      showToast("success", t("toastSnapshotSaved"));
       return true;
     } catch {
-      showToast("error", "تعذر حفظ نقطة الاستعادة.");
+      showToast("error", t("toastSaveError"));
       return false;
     }
   };
@@ -1131,16 +1152,16 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر استعادة بيانات الموقع.");
+        showToast("error", data.error || t("toastSaveError"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
       setDirtyMessageIds(new Set());
-      showToast("success", "تمت استعادة بيانات الموقع كما هي بنجاح.");
+      showToast("success", t("toastSnapshotRestored"));
       return true;
     } catch {
-      showToast("error", "تعذر استعادة بيانات الموقع.");
+      showToast("error", t("toastSaveError"));
       return false;
     }
   };
@@ -1156,15 +1177,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "تعذر تصفير السجل.");
+        showToast("error", data.error || t("toastSaveError"));
         return false;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
-      showToast("success", "تم تصفير السجل الخفي.");
+      showToast("success", t("toastAuditCleared"));
       return true;
     } catch {
-      showToast("error", "تعذر تصفير السجل.");
+      showToast("error", t("toastSaveError"));
       return false;
     }
   };
@@ -1180,15 +1201,15 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
-        showToast("error", data.error || "فشل استعادة الإعدادات الافتراضية.");
+        showToast("error", data.error || t("toastSaveError"));
         return;
       }
       setConfig(data.config);
       setSavedConfig(data.config);
       setDirtyMessageIds(new Set());
-      showToast("success", "تمت استعادة الإعدادات الافتراضية بنجاح.");
+      showToast("success", t("toastResetDefaultsOk"));
     } catch {
-      showToast("error", "تعذر استعادة الإعدادات الافتراضية.");
+      showToast("error", t("toastSaveError"));
     }
   };
 
@@ -1218,7 +1239,7 @@ export default function App() {
         ...prev,
         sections: { ...prev.sections, [id]: newSec }
       }),
-      `تمت إضافة قسم «${newSec.name}» وحفظه في قاعدة البيانات.`
+      `${t("toastSectionCreated")} «${newSec.name}»`
     );
     setCreatingSection(false);
     if (ok) {
@@ -1235,13 +1256,13 @@ export default function App() {
     if (!deleteSectionTarget || !config) return;
     const verdict = canDeleteSectionClient(config.currentUser, deleteSectionTarget, config, lang);
     if (!verdict.allowed) {
-      showToast("error", verdict.reason || "لا تملك صلاحية حذف هذا القسم.");
+      showToast("error", verdict.reason || t("toastSaveError"));
       setDeleteSectionTarget(null);
       return;
     }
 
     const delId = deleteSectionTarget.id;
-    const delName = deleteSectionTarget.name;
+    const delName = getLocalizedSectionNameClient(deleteSectionTarget, lang);
     setDeletingSection(true);
 
     const ok = await updateConfigAndSave((prev) => {
@@ -1254,7 +1275,7 @@ export default function App() {
         gollionMessages: (prev.gollionMessages || []).filter((m) => m.channel !== delId),
         channels: (prev.channels || []).filter((ch) => ch.sectionId !== delId)
       };
-    }, `تم حذف قسم «${delName}» بنجاح.`);
+    }, `${t("toastSectionDeleted")} «${delName}»`);
 
     setDeletingSection(false);
     setDeleteSectionTarget(null);
@@ -1265,8 +1286,164 @@ export default function App() {
     }
   };
 
+  const handleSaveSectionNames = async (payload: SaveSectionNamesPayload): Promise<boolean> => {
+    if (!token) return false;
+    setSavingSectionReviewId(payload.sectionId);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "sections_hub_save_section", ...payload })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || t("toastSectionNamesErr"));
+        return false;
+      }
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      showToast("success", t("saveSectionNamesBtn"));
+      return true;
+    } catch {
+      showToast("error", t("toastSectionNamesErr"));
+      return false;
+    } finally {
+      setSavingSectionReviewId(null);
+    }
+  };
+
+  const handleReviewMessage = async (payload: ReviewMessagePayload): Promise<boolean> => {
+    if (!token) return false;
+    setReviewingMsgId(payload.itemId);
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "review_message", ...payload })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || t("toastReviewErr"));
+        return false;
+      }
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      setPolledReviewSummary(null);
+      if (payload.decision === "approve" || payload.decision === "save_reviewed") {
+        showToast("success", t("reviewDoneBadge"));
+      } else if (payload.decision === "reject") {
+        showToast("success", t("reviewRejectedBadge"));
+      }
+      return true;
+    } catch {
+      showToast("error", t("toastReviewErr"));
+      return false;
+    } finally {
+      setReviewingMsgId(null);
+    }
+  };
+
+  const handleDismissReviewAlerts = async (alertId?: string): Promise<boolean> => {
+    if (!token) return false;
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "dismiss_review_alerts", alertId })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) return false;
+      setConfig(data.config);
+      setSavedConfig(data.config);
+      setPolledReviewSummary(null);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleUpdateReviewAlertChannel = (channelId: string) => {
+    updateConfigLocal(
+      (prev) => ({
+        ...prev,
+        reviewAlertChannelId: channelId
+      }),
+      { autoSaveImmediate: true }
+    );
+  };
+
   const isPrimaryAdmin = isPrimaryAdminClient(config?.currentUser);
   const canCreateSection = canCreateSectionClient(config?.currentUser);
+  const canReviewSections = canReviewSectionsClient(config?.currentUser);
+
+  useEffect(() => {
+    if (!token || !canReviewSections) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch("/api/config?reviewSummary=1", {
+          method: "GET",
+          credentials: "include",
+          headers: authHeaders()
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled || !data?.ok || !data.canReview) return;
+        const nextPending = Number(data.pendingReviewCount || 0);
+        const nextUnread = Number(data.unreadAlertsCount || 0);
+        setPolledReviewSummary({
+          pendingReviewCount: nextPending,
+          unreadAlertsCount: nextUnread
+        });
+        if (nextUnread > lastUnreadNotifiedRef.current) {
+          lastUnreadNotifiedRef.current = nextUnread;
+          showToast("error", t("reviewAlertBannerTitle"));
+        } else if (nextUnread === 0) {
+          lastUnreadNotifiedRef.current = 0;
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 25000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [token, canReviewSections]);
+
+  const pendingReviewCount = useMemo(() => {
+    if (!config) return 0;
+    let count = 0;
+    for (const m of config.weeklyMessages || []) {
+      if (m.reviewStatus === "pending_review") count += 1;
+    }
+    for (const m of config.gollionMessages || []) {
+      if (m.reviewStatus === "pending_review") count += 1;
+    }
+    if (config.allianceHeart?.winReviewStatus === "pending_review") count += 1;
+    if (config.allianceHeart?.emptyAlertReviewStatus === "pending_review") count += 1;
+    return count;
+  }, [config]);
+
+  const unreadReviewAlertsCount = useMemo(() => {
+    if (!config || !Array.isArray(config.reviewAlerts)) return 0;
+    return config.reviewAlerts.filter((a) => a && a.status === "unread").length;
+  }, [config]);
+
+  const displayPendingCount = Math.max(
+    pendingReviewCount,
+    polledReviewSummary?.pendingReviewCount ?? 0
+  );
+  const displayUnreadAlertsCount = Math.max(
+    unreadReviewAlertsCount,
+    polledReviewSummary?.unreadAlertsCount ?? 0
+  );
   const currentPrivilege = useMemo(
     () => getMemberPrivilegeMetaClient(config?.currentUser),
     [config?.currentUser]
@@ -1285,18 +1462,8 @@ export default function App() {
   const supervisorsBySection = useMemo(() => {
     const map: Record<string, string[]> = {};
     if (!config) return map;
-    const users = config.users || [];
     for (const sec of Object.values(config.sections || {})) {
-      map[sec.id] = users
-        .filter(
-          (u) =>
-            u.enabled !== false &&
-            u.role !== "admin" &&
-            (u.permissions?.fullAccess ||
-              (u.assignedSections || []).includes(sec.id) ||
-              sec.createdBy === u.id)
-        )
-        .map((u) => u.name);
+      map[sec.id] = getSectionSupervisorNamesClient(config, sec.id);
     }
     return map;
   }, [config]);
@@ -1354,29 +1521,38 @@ export default function App() {
           )}
         </div>
 
-        <nav className="hidden lg:flex items-center gap-6 text-[13px] font-medium">
+        <nav className="hidden lg:flex items-center gap-5 text-[13px] font-medium">
           {(
             [
               { id: "sections", label: t("tabSections") },
               { id: "discord", label: t("tabDiscord") },
               { id: "overview", label: t("tabOverview") },
-              { id: "account", label: t("tabAccount") }
+              { id: "account", label: t("tabAccount") },
+              { id: "sections_admin", label: t("tabSectionsAdmin") }
             ] as const
           ).map((item) => {
             const active = mainTab === item.id;
+            const showAlertBadge =
+              item.id === "sections_admin" && canReviewSections && displayPendingCount > 0;
             return (
               <button
                 key={item.id}
                 type="button"
+                data-testid={`desktop-tab-${item.id}`}
                 onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
-                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer ${
+                className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 ${
                   active
                     ? "v-text-primary font-bold"
                     : "border-transparent v-text-muted hover:v-text-primary"
                 }`}
                 style={active ? { borderColor: "var(--accent)" } : undefined}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {showAlertBadge && (
+                  <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none border v-review-pending-blink">
+                    {displayPendingCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1450,7 +1626,7 @@ export default function App() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-14 left-2.5 right-2.5 sm:bottom-5 sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3 py-2 shadow-xl flex items-start gap-2 text-[11.5px] sm:text-[12px]"
+          className="fixed bottom-14 left-2.5 right-2.5 sm:top-16 sm:bottom-auto sm:left-5 sm:right-auto sm:max-w-md z-50 rounded-xl border px-3 py-2 shadow-xl flex items-start gap-2 text-[11.5px] sm:text-[12px]"
           style={{
             backgroundColor: toast.type === "success" ? "var(--toast-ok-bg)" : "var(--toast-err-bg)",
             borderColor: toast.type === "success" ? "var(--ok-border)" : "var(--err-border)",
@@ -1476,6 +1652,48 @@ export default function App() {
 
       {/* Main Content Container */}
       <div className="max-w-7xl mx-auto px-2.5 sm:px-6 pt-2.5 sm:pt-4">
+        {canReviewSections &&
+          mainTab !== "sections_admin" &&
+          (displayPendingCount > 0 || displayUnreadAlertsCount > 0) && (
+            <div
+              data-testid="global-review-alert-banner"
+              className="mb-3 rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 v-review-pending-blink"
+            >
+              <div className="flex items-center gap-2 text-[12px] font-bold">
+                <BellRing className="w-4 h-4 shrink-0" />
+                <span>
+                  {t("reviewAlertBannerTitle")} ({displayPendingCount || displayUnreadAlertsCount})
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      dirtyIdsRef.current.size === 0 &&
+                      polledReviewSummary &&
+                      polledReviewSummary.pendingReviewCount > pendingReviewCount
+                    ) {
+                      await executeRefreshFromServer();
+                    }
+                    guardedNavigate({ type: "tab", tab: "sections_admin" });
+                  }}
+                  className="min-h-[30px] px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  {t("goToReviewNow")}
+                </button>
+                {displayUnreadAlertsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDismissReviewAlerts()}
+                    className="min-h-[30px] px-2.5 rounded-lg v-surface border v-border text-[10.5px] font-semibold v-text-primary cursor-pointer"
+                  >
+                    {t("dismissAlertsBtn")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         {mainTab === "sections" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 items-start">
             {/* Desktop Sidebar for Sections */}
@@ -1527,7 +1745,7 @@ export default function App() {
                           >
                             <SectionEmblemIcon icon={secIcon} className="w-3.5 h-3.5" />
                           </span>
-                          <span className="truncate">{sec.name}</span>
+                          <span className="truncate">{getLocalizedSectionNameClient(sec, lang)}</span>
                           {!canEditSec && (
                             <Lock className="w-3 h-3 v-text-muted shrink-0" aria-hidden="true" />
                           )}
@@ -1543,7 +1761,7 @@ export default function App() {
                       {deleteVerdict.allowed && (
                         <button
                           type="button"
-                          aria-label={`${t("deleteSection")}: ${sec.name}`}
+                          aria-label={`${t("deleteSection")}: ${getLocalizedSectionNameClient(sec, lang)}`}
                           title={t("deleteSection")}
                           onClick={() => setDeleteSectionTarget(sec)}
                           className="min-h-[34px] min-w-[30px] rounded-lg v-err-box flex items-center justify-center cursor-pointer hover:opacity-85 shrink-0"
@@ -1583,7 +1801,7 @@ export default function App() {
                       className="w-3 h-3 shrink-0"
                       style={{ color: isActive ? "#ffffff" : hex }}
                     />
-                    <span>{sec.name}</span>
+                    <span>{getLocalizedSectionNameClient(sec, lang)}</span>
                     {!canEditSec && <Lock className="w-2.5 h-2.5 opacity-75 shrink-0" />}
                   </button>
                 );
@@ -1694,35 +1912,60 @@ export default function App() {
             />
           </main>
         )}
+        {mainTab === "sections_admin" && (
+          <main>
+            <SectionsManagementView
+              config={config}
+              lang={lang}
+              savingSectionId={savingSectionReviewId}
+              reviewingId={reviewingMsgId}
+              onSaveSectionNames={handleSaveSectionNames}
+              onReviewMessage={handleReviewMessage}
+              onDismissReviewAlerts={handleDismissReviewAlerts}
+              onUpdateReviewAlertChannel={handleUpdateReviewAlertChannel}
+            />
+          </main>
+        )}
       </div>
 
       {/* Mobile Bottom Thumb Navigation Bar */}
       <nav
         aria-label="Mobile Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-12 v-header backdrop-blur-md border-t v-border grid grid-cols-4 items-center"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-12 v-header backdrop-blur-md border-t v-border grid grid-cols-5 items-center"
       >
         {(
           [
             { id: "sections", label: t("mobileSections"), icon: Layers },
             { id: "discord", label: t("mobileDiscord"), icon: Hash },
             { id: "overview", label: t("mobileOverview"), icon: CalendarClock },
-            { id: "account", label: t("mobileAccount"), icon: Settings }
+            { id: "account", label: t("mobileAccount"), icon: Settings },
+            { id: "sections_admin", label: t("mobileSectionsAdmin"), icon: ClipboardCheck }
           ] as const
         ).map((item) => {
           const Icon = item.icon;
           const active = mainTab === item.id;
+          const showAlertBadge =
+            item.id === "sections_admin" && canReviewSections && displayPendingCount > 0;
           return (
             <button
               key={item.id}
               type="button"
+              data-testid={`mobile-tab-${item.id}`}
               onClick={() => guardedNavigate({ type: "tab", tab: item.id })}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+              className={`relative h-full flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                 active ? "font-bold" : "v-text-muted hover:v-text-primary"
               }`}
               style={active ? { color: "var(--accent-text)" } : undefined}
             >
               <Icon className="w-3.5 h-3.5" />
-              <span className="text-[9.5px] font-medium leading-none">{item.label}</span>
+              <span className="text-[9px] font-medium leading-none truncate max-w-full px-0.5">
+                {item.label}
+              </span>
+              {showAlertBadge && (
+                <span className="absolute top-0.5 right-2 min-w-[14px] h-[14px] px-1 rounded-full text-[8.5px] font-bold flex items-center justify-center border v-review-pending-blink">
+                  {displayPendingCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1947,7 +2190,7 @@ export default function App() {
                 </div>
                 <div>
                   <h2 id="delete-section-title" className="text-[14.5px] font-bold v-text-primary">
-                    {t("deleteSectionConfirmTitle")} — {deleteSectionTarget.name}
+                    {t("deleteSectionConfirmTitle")} — {getLocalizedSectionNameClient(deleteSectionTarget, lang)}
                   </h2>
                   <p className="text-[11.5px] v-text-muted mt-0.5">
                     {t("deleteSectionConfirmDesc")}
