@@ -18,6 +18,8 @@ import { DashboardLang, SectionConfig } from "../types";
 import {
   colorNumberToHex,
   extractDominantHexFromImage,
+  getLocalizedSectionNameClient,
+  getLocalizedSectionTitleClient,
   hexToColorNumber
 } from "../utils/clientHelpers";
 import { getDefaultSectionIcon } from "../utils/permissions";
@@ -102,10 +104,13 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
   };
 
   const secIcon = getDefaultSectionIcon(section);
+  const localizedSecName = getLocalizedSectionNameClient(section, lang);
+  const localizedSecTitle = getLocalizedSectionTitleClient(section, lang);
+  const defaultFooter = ["valhalla", ...supervisorsNames].join(" • ");
 
   return (
     <section
-      aria-label={`${t("sectionStudioTitle")} — ${section.name}`}
+      aria-label={`${t("sectionStudioTitle")} — ${localizedSecName}`}
       className="v-surface border v-border rounded-2xl p-2.5 sm:p-4 lg:sticky lg:top-16 lg:z-20 shadow-lg space-y-2.5"
       style={{ borderInlineStartWidth: "4px", borderInlineStartColor: hexColor }}
     >
@@ -121,7 +126,7 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
           </span>
           <div className="min-w-0">
             <h2 className="text-[12.5px] sm:text-[14.5px] font-bold v-text-primary truncate">
-              {t("sectionStudioTitle")} — {section.name}
+              {t("sectionStudioTitle")} — {localizedSecName}
             </h2>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[10.5px] v-text-muted">
               <span className="truncate">{t("sectionStudioHint")}</span>
@@ -404,8 +409,8 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                   <div className="grid grid-cols-1 gap-2 pt-1 border-t v-border">
                     <ImageField
                       id={`sec-def-thumb-${section.id}`}
-                      label="Default Thumbnail (Admin)"
-                      hint="Fallback"
+                      label={t("defaultThumbAdmin")}
+                      hint={t("defaultFallbackHint")}
                       value={section.defaultThumbnail || ""}
                       onChange={(val) =>
                         onUpdateSection({
@@ -418,8 +423,8 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
                     />
                     <ImageField
                       id={`sec-def-img-${section.id}`}
-                      label="Default Banner (Admin)"
-                      hint="Fallback"
+                      label={t("defaultBannerAdmin")}
+                      hint={t("defaultFallbackHint")}
                       value={section.defaultImage || ""}
                       onChange={(val) =>
                         onUpdateSection({
@@ -463,12 +468,13 @@ export const SectionCardEditor: React.FC<SectionCardEditorProps> = ({
             </div>
 
             <DiscordEmbedPreview
-              title={previewTitle || section.title || section.name}
+              lang={lang}
+              title={previewTitle || localizedSecTitle}
               description={previewText}
               color={previewColor ?? section.color}
               thumbnail={previewThumbnail || section.thumbnail || section.defaultThumbnail}
               image={previewImage || section.image || section.defaultImage}
-              footerText={previewFooter || t("appName")}
+              footerText={previewFooter || defaultFooter}
             />
           </div>
         </div>

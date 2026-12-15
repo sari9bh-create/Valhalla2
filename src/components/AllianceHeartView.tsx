@@ -23,6 +23,7 @@ import {
   TrilingualTranslations
 } from "../types";
 import {
+  buildSectionDiscordFooterClient,
   computeNextSendAtClient,
   detectTextLangClient,
   formatCountdownAr,
@@ -31,10 +32,14 @@ import {
   formatTime12HourLoc,
   formatTrilingualDiscordBodyClient,
   getClientGollionCycleDay,
+  getLocalizedChannelNameClient,
+  getLocalizedSectionNameClient,
+  getLocalizedSectionTitleClient,
   mergeHeartPoolWithWinnerLockClient,
   resolveEffectiveCardImagesClient,
   resolveHeartEmptyAlertTranslationsClient,
-  resolveHeartWinTranslationsClient
+  resolveHeartWinTranslationsClient,
+  resolveSectionTranslationsClient
 } from "../utils/clientHelpers";
 import {
   canDeleteSectionClient,
@@ -128,14 +133,17 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
     [heart, sampleName, section.title, section.name]
   );
 
+  const sectionTr = useMemo(() => resolveSectionTranslationsClient(section), [section]);
+
   const previewDescription = useMemo(
     () =>
       formatTrilingualDiscordBodyClient(
         section.title || section.name,
         renderedTranslations.ar.text,
-        renderedTranslations
+        renderedTranslations,
+        sectionTr
       ),
-    [renderedTranslations, section.title, section.name]
+    [renderedTranslations, section.title, section.name, sectionTr]
   );
 
   const renderedEmptyAlertTranslations = useMemo<TrilingualTranslations>(
@@ -242,7 +250,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
     onUpdateHeart({
       winTemplate: val,
       sourceLang: detected,
-      needsTranslation: true
+      needsTranslation: heart.winAutoTranslate !== false
     });
   };
 
@@ -311,9 +319,9 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
         supervisorsNames={supervisorsNames}
         deleteVerdict={deleteVerdict}
         onRequestDeleteSection={onRequestDeleteSection}
-        previewTitle={section.title || section.name}
+        previewTitle={getLocalizedSectionTitleClient(section, lang)}
         previewText={previewDescription}
-        previewFooter={t("appName")}
+        previewFooter={buildSectionDiscordFooterClient(config, "heart")}
         previewThumbnail={effectiveImgs.thumbnail}
         previewImage={effectiveImgs.image}
         onUpdateSection={(patch) => {
@@ -345,7 +353,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
             image: heart.image || section.image || "",
             defaultThumbnail: heart.defaultThumbnail || section.defaultThumbnail || "",
             defaultImage: heart.defaultImage || section.defaultImage || "",
-            footerText: t("appName")
+            footerText: buildSectionDiscordFooterClient(config, "heart")
           })
         }
       />
@@ -451,7 +459,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
               htmlFor="heart-empty-interval"
               className="block text-[11.5px] font-medium v-text-secondary mb-1"
             >
-              Interval (min)
+              {t("heartIntervalMinutesLabel")}
             </label>
             <input
               id="heart-empty-interval"
@@ -491,17 +499,17 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
               <option value="">{t("heartEmptyChannelNone")}</option>
               {config.channels.map((ch) => {
                 const chSec = ch.sectionId ? config.sections[ch.sectionId] : null;
-                const tag = chSec ? chSec.name : t("noSectionBadge");
+                const tag = chSec ? getLocalizedSectionNameClient(chSec, lang) : t("noSectionBadge");
                 return (
                   <option key={ch.id} value={ch.id}>
-                    {ch.name} ({tag}){ch.enabled ? "" : ` [${t("disabled")}]`}
+                    {getLocalizedChannelNameClient(ch, lang)} ({tag}){ch.enabled ? "" : ` [${t("disabled")}]`}
                   </option>
                 );
               })}
             </select>
             <span className="block text-[10px] v-text-muted mt-1 leading-snug">
               {selectedEmptyChannel
-                ? `← ${selectedEmptyChannel.name} · ${t("heartEmptyChannelAdminOnlyNote")}`
+                ? `← ${getLocalizedChannelNameClient(selectedEmptyChannel, lang)} · ${t("heartEmptyChannelAdminOnlyNote")}`
                 : t("heartEmptyChannelAdminOnlyNote")}
             </span>
           </div>
@@ -510,22 +518,54 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
         {/* Winner announcement template (always authoritative in live preview & Discord) */}
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="heart-win-template"
-              className="text-[11.5px] font-semibold v-text-secondary"
-            >
-              {t("heartWinTemplateLabel")}
-            </label>
-            {canEdit && (
-              <button
-                type="button"
-                disabled={translatingTemplate}
-                onClick={handleTranslateTemplate}
-                className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="heart-win-template"
+                className="text-[11.5px] font-semibold v-text-secondary"
               >
-                <Languages className="w-3.5 h-3.5" />
-                <span>{translatingTemplate ? t("translatingShort") : t("autoTranslateNow")}</span>
-              </button>
+                {t("heartWinTemplateLabel")}
+              </label>
+              {heart.winReviewStatus === "pending_review" && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold border v-review-pending-blink">
+                  {t("reviewPendingBadge")}
+                </span>
+              )}
+              {heart.winReviewStatus === "reviewed" && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold v-review-done-badge">
+                  {t("reviewDoneBadge")}
+                </span>
+              )}
+            </div>
+            {canEdit && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={heart.winAutoTranslate !== false}
+                  onClick={() =>
+                    onUpdateHeart({
+                      winAutoTranslate: heart.winAutoTranslate === false,
+                      needsTranslation: heart.winAutoTranslate === false
+                    })
+                  }
+                  className={`min-h-[28px] px-2.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                    heart.winAutoTranslate !== false ? "v-ok-box" : "v-warn-box"
+                  }`}
+                >
+                  {heart.winAutoTranslate !== false
+                    ? t("autoTranslateToggleOn")
+                    : t("autoTranslateToggleOff")}
+                </button>
+                <button
+                  type="button"
+                  disabled={translatingTemplate}
+                  onClick={handleTranslateTemplate}
+                  className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  <span>{translatingTemplate ? t("translatingShort") : t("autoTranslateNow")}</span>
+                </button>
+              </div>
             )}
           </div>
           <textarea
@@ -541,27 +581,59 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
         {/* Empty-pool direct alert message & title */}
         <div className="pt-3 border-t v-border space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label
-              htmlFor="heart-empty-alert-title"
-              className="text-[11.5px] font-semibold v-text-secondary flex items-center gap-1.5"
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>{t("heartEmptyAlertTitleLabel")}</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="heart-empty-alert-title"
+                className="text-[11.5px] font-semibold v-text-secondary flex items-center gap-1.5"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{t("heartEmptyAlertTitleLabel")}</span>
+              </label>
+              {heart.emptyAlertReviewStatus === "pending_review" && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold border v-review-pending-blink">
+                  {t("reviewPendingBadge")}
+                </span>
+              )}
+              {heart.emptyAlertReviewStatus === "reviewed" && (
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold v-review-done-badge">
+                  {t("reviewDoneBadge")}
+                </span>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {canEdit && (
-                <button
-                  type="button"
-                  disabled={translatingEmptyAlert}
-                  onClick={handleTranslateEmptyAlert}
-                  className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
-                >
-                  <Languages className="w-3.5 h-3.5" />
-                  <span>
-                    {translatingEmptyAlert ? t("translatingShort") : t("autoTranslateNow")}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={heart.emptyAlertAutoTranslate !== false}
+                    onClick={() =>
+                      onUpdateHeart({
+                        emptyAlertAutoTranslate: heart.emptyAlertAutoTranslate === false,
+                        emptyAlertNeedsTranslation: heart.emptyAlertAutoTranslate === false
+                      })
+                    }
+                    className={`min-h-[28px] px-2.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                      heart.emptyAlertAutoTranslate !== false ? "v-ok-box" : "v-warn-box"
+                    }`}
+                  >
+                    {heart.emptyAlertAutoTranslate !== false
+                      ? t("autoTranslateToggleOn")
+                      : t("autoTranslateToggleOff")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={translatingEmptyAlert}
+                    onClick={handleTranslateEmptyAlert}
+                    className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    <span>
+                      {translatingEmptyAlert ? t("translatingShort") : t("autoTranslateNow")}
+                    </span>
+                  </button>
+                </>
               )}
 
               {canAdminManageEmpty && onTestEmptyAlert && (
@@ -589,7 +661,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
                 emptyAlertSourceLang: detectTextLangClient(
                   `${e.target.value}\n${heart.emptyAlertTemplate || ""}`
                 ),
-                emptyAlertNeedsTranslation: true
+                emptyAlertNeedsTranslation: heart.emptyAlertAutoTranslate !== false
               })
             }
             placeholder="⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»"
@@ -614,7 +686,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
                   emptyAlertSourceLang: detectTextLangClient(
                     `${heart.emptyAlertTitle || ""}\n${e.target.value}`
                   ),
-                  emptyAlertNeedsTranslation: true
+                  emptyAlertNeedsTranslation: heart.emptyAlertAutoTranslate !== false
                 })
               }
               className="w-full v-input rounded-xl p-2.5 text-[12px] leading-relaxed disabled:opacity-60"
@@ -669,7 +741,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
                     onChange={(e) => setDeduplicate(e.target.checked)}
                     className="rounded accent-[var(--accent)]"
                   />
-                  <span>Deduplicate</span>
+                  <span>{t("deduplicateLabel")}</span>
                 </label>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -831,7 +903,7 @@ export const AllianceHeartView: React.FC<AllianceHeartViewProps> = ({
                       <span>{formatIsoDateAr(w.drawnAt, lang)}</span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {w.manual ? "Manual" : `#${(w.cycleIndex ?? 0) + 1}`}
+                        {w.manual ? t("manualDrawLabel") : `#${(w.cycleIndex ?? 0) + 1}`}
                       </span>
                     </div>
                   </div>

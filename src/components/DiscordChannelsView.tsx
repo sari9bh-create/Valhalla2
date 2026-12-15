@@ -2,7 +2,12 @@ import React, { useMemo, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Hash, Lock, Plus, Save, Send, Trash2 } from "lucide-react";
 import { createTranslator } from "../i18n";
 import { AppConfig, ChannelConfig, DashboardLang } from "../types";
-import { colorNumberToHex } from "../utils/clientHelpers";
+import {
+  colorNumberToHex,
+  getLocalizedChannelNameClient,
+  getLocalizedMessageTitleClient,
+  getLocalizedSectionNameClient
+} from "../utils/clientHelpers";
 import {
   canManageSectionClient,
   getDefaultSectionIcon,
@@ -64,16 +69,19 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
   const getTasksForSection = (secId: string) => {
     if (!secId) return [];
     if (secId === "gollion") {
-      return config.gollionMessages.map((m) => ({ id: m.id, name: m.taskName }));
+      return config.gollionMessages.map((m) => ({
+        id: m.id,
+        name: getLocalizedMessageTitleClient(m, lang)
+      }));
     }
     return config.weeklyMessages
       .filter((m) => m.channel === secId)
-      .map((m) => ({ id: m.id, name: m.taskName }));
+      .map((m) => ({ id: m.id, name: getLocalizedMessageTitleClient(m, lang) }));
   };
 
   const validateWebhookInput = (raw: string): string | null => {
     const clean = raw.trim();
-    if (!clean) return "Webhook URL required.";
+    if (!clean) return t("webhookUrlReqErr");
     try {
       const u = new URL(clean);
       const allowed = new Set([
@@ -83,14 +91,14 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
         "ptb.discord.com"
       ]);
       if (u.protocol !== "https:" || !allowed.has(u.hostname.toLowerCase())) {
-        return "Must be an official https://discord.com/api/webhooks/... URL.";
+        return t("webhookUrlOfficialErr");
       }
       if (!u.pathname.startsWith("/api/webhooks/") || u.pathname.split("/").filter(Boolean).length < 4) {
-        return "Incomplete Discord Webhook URL.";
+        return t("webhookUrlIncompleteErr");
       }
       return null;
     } catch {
-      return "Invalid Webhook URL format.";
+      return t("webhookUrlFormatErr");
     }
   };
 
@@ -102,7 +110,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       return;
     }
     if (!name.trim()) {
-      setFormError("Channel name required.");
+      setFormError(t("channelNameReqErr"));
       return;
     }
     const webhookErr = validateWebhookInput(webhook);
@@ -172,7 +180,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
     const cleanName = draft.name.trim();
     const cleanWebhook = draft.webhook.trim();
     if (!cleanName) {
-      setEditErrors((prev) => ({ ...prev, [ch.id]: "Channel name required." }));
+      setEditErrors((prev) => ({ ...prev, [ch.id]: t("channelNameReqErr") }));
       return;
     }
     const webhookErr = validateWebhookInput(cleanWebhook);
@@ -285,7 +293,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                   <option value="">{t("noSectionStandalone")}</option>
                   {manageableSections.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.name}
+                      {getLocalizedSectionNameClient(s, lang)}
                     </option>
                   ))}
                 </select>
@@ -400,14 +408,14 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                             ch.enabled ? "v-text-primary" : "v-text-muted line-through"
                           }`}
                         >
-                          # {ch.name}
+                          # {getLocalizedChannelNameClient(ch, lang)}
                         </span>
                         {!canManageCh && <Lock className="w-3.5 h-3.5 v-text-muted shrink-0" />}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] v-text-muted">
                         <span style={{ color: secHex, fontWeight: 600 }}>
-                          {sec?.name || (hasSection ? ch.sectionId : t("noSectionBadge"))}
+                          {sec ? getLocalizedSectionNameClient(sec, lang) : hasSection ? ch.sectionId : t("noSectionBadge")}
                         </span>
                         {hasSection && (
                           <>
@@ -428,7 +436,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           type="button"
                           role="switch"
                           aria-checked={ch.enabled}
-                          aria-label={ch.name}
+                          aria-label={getLocalizedChannelNameClient(ch, lang)}
                           onClick={() => handleUpdateOne(ch.id, { enabled: !ch.enabled })}
                           className={`min-h-[34px] px-2.5 rounded-lg text-[11px] font-medium cursor-pointer ${
                             ch.enabled ? "v-ok-box" : "v-ghost-btn"
@@ -453,7 +461,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                                 : ch
                             )
                           }
-                          aria-label={`${t("testShort")} ${ch.name}`}
+                          aria-label={`${t("testShort")} ${getLocalizedChannelNameClient(ch, lang)}`}
                           className="min-h-[34px] px-2.5 rounded-lg v-ghost-btn text-[11px] flex items-center gap-1 cursor-pointer"
                         >
                           <Send className="w-3 h-3" />
@@ -463,7 +471,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                         <button
                           type="button"
                           aria-expanded={isExpanded}
-                          aria-label={`${t("edit")} ${ch.name}`}
+                          aria-label={`${t("edit")} ${getLocalizedChannelNameClient(ch, lang)}`}
                           onClick={() => openEditorForChannel(ch)}
                           className="min-h-[34px] px-2.5 rounded-lg v-accent-soft text-[11px] flex items-center gap-1 cursor-pointer"
                         >
@@ -523,7 +531,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                             <option value="">{t("noSectionStandalone")}</option>
                             {manageableSections.map((s) => (
                               <option key={s.id} value={s.id}>
-                                {s.name}
+                                {getLocalizedSectionNameClient(s, lang)}
                               </option>
                             ))}
                           </select>

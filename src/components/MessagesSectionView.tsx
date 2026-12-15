@@ -26,6 +26,7 @@ import {
   WeeklyMessage
 } from "../types";
 import {
+  buildSectionDiscordFooterClient,
   colorNumberToHex,
   computeNextSendAtClient,
   extractDominantHexFromImage,
@@ -35,9 +36,13 @@ import {
   formatTime12HourLoc,
   formatTrilingualDiscordBodyClient,
   getClientGollionCycleDay,
+  getLocalizedMessageTitleClient,
+  getLocalizedSectionNameClient,
+  getLocalizedSectionTitleClient,
   getRiyadhNowParts,
   hexToColorNumber,
-  resolveEffectiveCardImagesClient
+  resolveEffectiveCardImagesClient,
+  resolveSectionTranslationsClient
 } from "../utils/clientHelpers";
 import {
   canDeleteSectionClient,
@@ -162,16 +167,20 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
   const [newCycleDay, setNewCycleDay] = useState<1 | 2>(1);
   const [newColor, setNewColor] = useState<number>(section.color);
   const [newTranslations, setNewTranslations] = useState<TrilingualTranslations | null>(null);
+  const [newAutoTranslate, setNewAutoTranslate] = useState(true);
   const [newTranslating, setNewTranslating] = useState(false);
   const [creatingMsg, setCreatingMsg] = useState(false);
 
   useEffect(() => {
-    setNewColor(section.color);
     setShowAddForm(false);
-  }, [section.id, section.color]);
+  }, [section.id]);
 
   useEffect(() => {
-    if (!showAddForm || !canEdit) return;
+    setNewColor(section.color);
+  }, [section.color]);
+
+  useEffect(() => {
+    if (!showAddForm || !canEdit || !newAutoTranslate) return;
     setNewTranslations(null);
     if (!newTaskName.trim() && !newText.trim()) return;
     let cancelled = false;
@@ -195,7 +204,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
       cancelled = true;
       clearTimeout(handle);
     };
-  }, [newTaskName, newText, showAddForm, canEdit, section.id]);
+  }, [newTaskName, newText, showAddForm, canEdit, section.id, newAutoTranslate]);
 
   const filteredMessages = useMemo(() => {
     return sectionMessages.filter(({ msg: m }) => {
@@ -283,8 +292,13 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     else handleUpdateWeeklyMsg(msg.id, patch, { dirtyMessageId: msg.id });
   };
 
-  const triggerAutoTranslateForMessage = (msgId: string, nextTitle: string, nextBody: string) => {
-    if (!canEdit) return;
+  const triggerAutoTranslateForMessage = (
+    msgId: string,
+    nextTitle: string,
+    nextBody: string,
+    autoEnabled = true
+  ) => {
+    if (!canEdit || !autoEnabled) return;
     if (debounceTimers.current[msgId]) window.clearTimeout(debounceTimers.current[msgId]);
     debounceTimers.current[msgId] = window.setTimeout(async () => {
       setTranslatingIds((prev) => ({ ...prev, [msgId]: true }));
@@ -350,7 +364,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     try {
       let finalTr = newTranslations;
       let detectedLang: "ar" | "en" | "ru" = "ar";
-      if (!finalTr) {
+      if (!finalTr && newAutoTranslate) {
         setNewTranslating(true);
         try {
           const res = await Promise.race([
@@ -415,7 +429,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               defaultImagesConfirmed: false,
               text: newText.trim(),
               sourceLang: finalTr ? detectedLang : detectedFallback,
-              needsTranslation: !finalTr,
+              autoTranslate: newAutoTranslate,
+              needsTranslation: newAutoTranslate && !finalTr,
               translations: finalTr || fallbackTranslations
             };
             return { ...prev, gollionMessages: [...prev.gollionMessages, msg] };
@@ -437,7 +452,8 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
               defaultImagesConfirmed: false,
               text: newText.trim(),
               sourceLang: finalTr ? detectedLang : detectedFallback,
-              needsTranslation: !finalTr,
+              autoTranslate: newAutoTranslate,
+              needsTranslation: newAutoTranslate && !finalTr,
               translations: finalTr || fallbackTranslations
             };
             return { ...prev, weeklyMessages: [...prev.weeklyMessages, msg] };
@@ -467,13 +483,21 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
     canManageSectionClient(config.currentUser, s, s.id)
   );
   const previewImgs = resolveEffectiveCardImagesClient(activePreviewMsg, section);
+  const sectionTr = useMemo(() => resolveSectionTranslationsClient(section), [section]);
+  const localizedSecName = getLocalizedSectionNameClient(section, lang);
+  const localizedSecTitle = getLocalizedSectionTitleClient(section, lang);
+  const sectionDiscordFooter = useMemo(
+    () => buildSectionDiscordFooterClient(config, section.id),
+    [config, section.id]
+  );
   const previewFormattedText = activePreviewMsg
     ? formatTrilingualDiscordBodyClient(
         activePreviewMsg.taskName,
         activePreviewMsg.text,
-        activePreviewMsg.translations
+        activePreviewMsg.translations,
+        sectionTr
       )
-    : `${section.name}`;
+    : localizedSecName;
 
   const newDraftNextDt = useMemo(() => {
     return computeNextSendAtClient(
@@ -508,10 +532,10 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         supervisorsNames={supervisorsNames}
         deleteVerdict={deleteVerdict}
         onRequestDeleteSection={onRequestDeleteSection}
-        previewTitle={section.title || section.name}
+        previewTitle={localizedSecTitle}
         previewText={previewFormattedText}
         previewColor={activePreviewMsg?.color ?? section.color}
-        previewFooter={t("appName")}
+        previewFooter={sectionDiscordFooter}
         previewThumbnail={previewImgs.thumbnail}
         previewImage={previewImgs.image}
         onUpdateSection={(patch) => canEdit && onUpdateSection(section.id, patch)}
@@ -529,7 +553,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
             image: activePreviewMsg?.image || section.image || "",
             defaultThumbnail: activePreviewMsg?.defaultThumbnail || section.defaultThumbnail || "",
             defaultImage: activePreviewMsg?.defaultImage || section.defaultImage || "",
-            footerText: t("appName")
+            footerText: sectionDiscordFooter
           })
         }
       />
@@ -584,7 +608,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2">
             <h3 className="text-[12.5px] sm:text-[15px] font-bold v-text-primary">
-              {t("messagesAndTasks")} — {section.name}
+              {t("messagesAndTasks")} — {localizedSecName}
             </h3>
             <span className="text-[10.5px] sm:text-[11px] font-mono v-text-muted tabular-nums">
               ({filteredMessages.length} {t("ofCount")} {sectionMessages.length})
@@ -617,14 +641,27 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12.5px] font-bold" style={{ color: "var(--accent-text)" }}>
-                {t("newMessageHeader")} {section.name} ({t("newMessageAutoTransHint")})
+                {t("newMessageHeader")} {localizedSecName} ({t("newMessageAutoTransHint")})
               </span>
-              {newTranslating && (
-                <span className="text-[11px] v-warn-box px-2 py-0.5 rounded flex items-center gap-1">
-                  <Languages className="w-3.5 h-3.5 animate-pulse" />
-                  <span>{t("translatingNow")}</span>
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={newAutoTranslate}
+                  onClick={() => setNewAutoTranslate((v) => !v)}
+                  className={`min-h-[28px] px-2.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                    newAutoTranslate ? "v-ok-box" : "v-warn-box"
+                  }`}
+                >
+                  {newAutoTranslate ? t("autoTranslateToggleOn") : t("autoTranslateToggleOff")}
+                </button>
+                {newTranslating && (
+                  <span className="text-[11px] v-warn-box px-2 py-0.5 rounded flex items-center gap-1">
+                    <Languages className="w-3.5 h-3.5 animate-pulse" />
+                    <span>{t("translatingNow")}</span>
+                  </span>
+                )}
+              </div>
             </div>
 
             <div>
@@ -970,8 +1007,20 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             msg.enabled ? "v-text-primary" : "v-text-muted line-through"
                           }`}
                         >
-                          {msg.taskName}
+                          {getLocalizedMessageTitleClient(msg, lang)}
                         </span>
+
+                        {msg.reviewStatus === "pending_review" && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border v-review-pending-blink shrink-0">
+                            <span>{t("reviewPendingBadge")}</span>
+                          </span>
+                        )}
+                        {msg.reviewStatus === "reviewed" && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold v-review-done-badge shrink-0">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>{t("reviewDoneBadge")}</span>
+                          </span>
+                        )}
 
                         {isIndividualTask && (
                           <span className="inline-flex items-center gap-1 text-[10.5px] font-medium v-text-muted shrink-0">
@@ -1034,7 +1083,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             type="button"
                             role="switch"
                             aria-checked={msg.enabled}
-                            aria-label={msg.taskName}
+                            aria-label={getLocalizedMessageTitleClient(msg, lang)}
                             onClick={() =>
                               isGollion
                                 ? handleUpdateGollionMsg(
@@ -1057,7 +1106,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
                           <button
                             type="button"
-                            aria-label={`${t("testShort")} ${msg.taskName}`}
+                            aria-label={`${t("testShort")} ${getLocalizedMessageTitleClient(msg, lang)}`}
                             disabled={testingSendId === msg.id}
                             onClick={() =>
                               onTestSend({
@@ -1072,7 +1121,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                 image: msg.image || section.image || "",
                                 defaultThumbnail: msg.defaultThumbnail || section.defaultThumbnail || "",
                                 defaultImage: msg.defaultImage || section.defaultImage || "",
-                                footerText: t("appName")
+                                footerText: sectionDiscordFooter
                               })
                             }
                             className="min-h-[34px] px-2.5 rounded-lg v-ghost-btn text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
@@ -1088,7 +1137,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        aria-label={`${t("edit")} ${msg.taskName}`}
+                        aria-label={`${t("edit")} ${getLocalizedMessageTitleClient(msg, lang)}`}
                         onClick={() => {
                           setSelectedId(msg.id);
                           setExpandedId(isExpanded ? null : msg.id);
@@ -1107,6 +1156,16 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
 
                   {isExpanded && (
                     <div className="px-3 pb-3.5 pt-2.5 border-t v-border space-y-3">
+                      {msg.reviewStatus === "pending_review" && (
+                        <div className="rounded-xl border px-3 py-2 text-[11px] font-semibold space-y-1 v-review-pending-blink">
+                          <div>{t("pendingReviewNoticeOnCard")}</div>
+                          {msg.pendingEdit && (
+                            <div className="text-[10.5px] opacity-90 truncate">
+                              {msg.pendingEdit.taskName} — {msg.pendingEdit.text}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
                           <label
@@ -1122,10 +1181,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             value={msg.taskName}
                             onChange={(e) => {
                               const nextName = e.target.value;
-                              const patch = { taskName: nextName, needsTranslation: true };
+                              const patch = {
+                                taskName: nextName,
+                                needsTranslation: msg.autoTranslate !== false
+                              };
                               if (isGollion) handleUpdateGollionMsg(msg.id, patch);
                               else handleUpdateWeeklyMsg(msg.id, patch);
-                              triggerAutoTranslateForMessage(msg.id, nextName, msg.text);
+                              triggerAutoTranslateForMessage(
+                                msg.id,
+                                nextName,
+                                msg.text,
+                                msg.autoTranslate !== false
+                              );
                             }}
                             className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] disabled:opacity-60"
                           />
@@ -1152,7 +1219,7 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                                 .filter((s) => s.id !== "gollion" && s.id !== "heart")
                                 .map((s) => (
                                   <option key={s.id} value={s.id}>
-                                    {s.name}
+                                    {getLocalizedSectionNameClient(s, lang)}
                                   </option>
                                 ))}
                             </select>
@@ -1344,15 +1411,38 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                             {t("msgBodyLabel")}
                           </label>
                           {canEdit && (
-                            <button
-                              type="button"
-                              disabled={isTranslating}
-                              onClick={() => handleManualTranslateNow(msg.id, msg.taskName, msg.text)}
-                              className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
-                            >
-                              <Languages className="w-3.5 h-3.5" />
-                              <span>{isTranslating ? t("translatingShort") : t("autoTranslateNow")}</span>
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={msg.autoTranslate !== false}
+                                onClick={() => {
+                                  const nextAuto = msg.autoTranslate === false;
+                                  const patch = {
+                                    autoTranslate: nextAuto,
+                                    needsTranslation: nextAuto
+                                  };
+                                  if (isGollion) handleUpdateGollionMsg(msg.id, patch);
+                                  else handleUpdateWeeklyMsg(msg.id, patch);
+                                }}
+                                className={`min-h-[28px] px-2.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer ${
+                                  msg.autoTranslate !== false ? "v-ok-box" : "v-warn-box"
+                                }`}
+                              >
+                                {msg.autoTranslate !== false
+                                  ? t("autoTranslateToggleOn")
+                                  : t("autoTranslateToggleOff")}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isTranslating}
+                                onClick={() => handleManualTranslateNow(msg.id, msg.taskName, msg.text)}
+                                className="min-h-[28px] px-2.5 rounded-lg v-accent-soft text-[10.5px] flex items-center gap-1 cursor-pointer"
+                              >
+                                <Languages className="w-3.5 h-3.5" />
+                                <span>{isTranslating ? t("translatingShort") : t("autoTranslateNow")}</span>
+                              </button>
+                            </div>
                           )}
                         </div>
                         <textarea
@@ -1362,10 +1452,18 @@ export const MessagesSectionView: React.FC<MessagesSectionViewProps> = ({
                           value={msg.text}
                           onChange={(e) => {
                             const nextBody = e.target.value;
-                            const patch = { text: nextBody, needsTranslation: true };
+                            const patch = {
+                              text: nextBody,
+                              needsTranslation: msg.autoTranslate !== false
+                            };
                             if (isGollion) handleUpdateGollionMsg(msg.id, patch);
                             else handleUpdateWeeklyMsg(msg.id, patch);
-                            triggerAutoTranslateForMessage(msg.id, msg.taskName, nextBody);
+                            triggerAutoTranslateForMessage(
+                              msg.id,
+                              msg.taskName,
+                              nextBody,
+                              msg.autoTranslate !== false
+                            );
                           }}
                           className="w-full v-input rounded-lg p-2.5 text-[12px] leading-relaxed disabled:opacity-60"
                         />

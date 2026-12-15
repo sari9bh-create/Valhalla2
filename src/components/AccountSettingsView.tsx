@@ -33,6 +33,7 @@ import {
 import {
   colorNumberToHex,
   formatIsoDateAr,
+  getLocalizedSectionNameClient,
   readAndCompressImageFile
 } from "../utils/clientHelpers";
 import {
@@ -1207,7 +1208,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             fullAccess: true,
                             canInviteUsers: true,
                             canManageSupervisors: true,
-                            canRunCheck: true
+                            canRunCheck: true,
+                            canManageSectionsReview: true
                           });
                         }
                       }}
@@ -1217,7 +1219,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   </label>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[10.5px]">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[10.5px]">
                   <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                     <input
                       type="checkbox"
@@ -1228,7 +1230,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           fullAccess: e.target.checked,
                           canInviteUsers: e.target.checked ? true : p.canInviteUsers,
                           canManageSupervisors: e.target.checked ? true : p.canManageSupervisors,
-                          canRunCheck: e.target.checked ? true : p.canRunCheck
+                          canRunCheck: e.target.checked ? true : p.canRunCheck,
+                          canManageSectionsReview: e.target.checked ? true : p.canManageSectionsReview
                         }))
                       }
                       className="mt-0.5 accent-[var(--accent)]"
@@ -1268,6 +1271,20 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                     />
                     <span className="v-text-primary">{t("permCanRunCheck")}</span>
                   </label>
+                  <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer md:col-span-2 lg:col-span-2">
+                    <input
+                      type="checkbox"
+                      checked={memberPerms.canManageSectionsReview}
+                      onChange={(e) =>
+                        setMemberPerms((p) => ({
+                          ...p,
+                          canManageSectionsReview: e.target.checked
+                        }))
+                      }
+                      className="mt-0.5 accent-[var(--accent)]"
+                    />
+                    <span className="v-text-primary">{t("permCanManageSectionsReview")}</span>
+                  </label>
                 </div>
 
                 <div>
@@ -1294,7 +1311,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             className="w-3 h-3"
                             style={{ color: active ? "#ffffff" : secHex }}
                           />
-                          <span>{sec.name}</span>
+                          <span>{getLocalizedSectionNameClient(sec, lang)}</span>
                         </button>
                       );
                     })}
@@ -1445,8 +1462,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                 return (
                                   <span
                                     key={sid}
-                                    title={sec.name}
-                                    aria-label={sec.name}
+                                    title={getLocalizedSectionNameClient(sec, lang)}
+                                    aria-label={getLocalizedSectionNameClient(sec, lang)}
                                     className="w-4 h-4 rounded flex items-center justify-center"
                                     style={{ backgroundColor: `${secHex}22`, color: secHex }}
                                   >
@@ -1473,7 +1490,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                           {badgeCfg.showSectionNames && assignedSecs.length > 0 && (
                             <span className="v-text-secondary">
                               {assignedSecs
-                                .map((sid) => config.sections?.[sid]?.name || sid)
+                                .map((sid) => getLocalizedSectionNameClient(config.sections?.[sid], lang, sid))
                                 .join(" · ")}
                             </span>
                           )}
@@ -1747,7 +1764,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                 className="w-3 h-3"
                                 style={{ color: active ? "#ffffff" : secHex }}
                               />
-                              <span>{sec.name}</span>
+                              <span>{getLocalizedSectionNameClient(sec, lang)}</span>
                             </button>
                           );
                         })}
@@ -1770,7 +1787,8 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                     fullAccess: true,
                                     canInviteUsers: true,
                                     canManageSupervisors: true,
-                                    canRunCheck: true
+                                    canRunCheck: true,
+                                    canManageSectionsReview: true
                                   }
                                 : p.permissions
                             }));
@@ -1783,7 +1801,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
                     {/* Full Access & Supervisor Delegation Toggles */}
                     {(isSiteAdmin || viewerHasFull) && (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 text-[10.5px]">
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 text-[10.5px]">
                         <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer">
                           <input
                             type="checkbox"
@@ -1802,7 +1820,10 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                                     : p.permissions.canManageSupervisors,
                                   canRunCheck: e.target.checked
                                     ? true
-                                    : p.permissions.canRunCheck
+                                    : p.permissions.canRunCheck,
+                                  canManageSectionsReview: e.target.checked
+                                    ? true
+                                    : p.permissions.canManageSectionsReview
                                 }
                               }))
                             }
@@ -1860,6 +1881,23 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                             className="mt-0.5 accent-[var(--accent)]"
                           />
                           <span className="v-text-primary">{t("permCanRunCheck")}</span>
+                        </label>
+                        <label className="flex items-start gap-2 p-2 rounded-lg v-surface border v-border cursor-pointer md:col-span-2 lg:col-span-2">
+                          <input
+                            type="checkbox"
+                            checked={editUserForm.permissions.canManageSectionsReview}
+                            onChange={(e) =>
+                              setEditUserForm((p) => ({
+                                ...p,
+                                permissions: {
+                                  ...p.permissions,
+                                  canManageSectionsReview: e.target.checked
+                                }
+                              }))
+                            }
+                            className="mt-0.5 accent-[var(--accent)]"
+                          />
+                          <span className="v-text-primary">{t("permCanManageSectionsReview")}</span>
                         </label>
                       </div>
                     )}

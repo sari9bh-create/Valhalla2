@@ -22,6 +22,8 @@ import {
   formatTime12HourCompact,
   formatTime12HourLoc,
   getClientGollionCycleDay,
+  getLocalizedMessageTitleClient,
+  getLocalizedSectionNameClient,
   getRiyadhNowParts
 } from "../utils/clientHelpers";
 import { canRunCheckClient, getDefaultSectionIcon } from "../utils/permissions";
@@ -117,8 +119,8 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       const timesText = msg.times.map((tm) => formatTime12HourCompact(tm, lang)).join(" · ");
       list.push({
         id: msg.id,
-        taskName: msg.taskName,
-        sectionName: sec?.name || msg.channel,
+        taskName: getLocalizedMessageTitleClient(msg, lang),
+        sectionName: getLocalizedSectionNameClient(sec, lang, msg.channel),
         sectionId: msg.channel,
         colorHex: colorNumberToHex(msg.color ?? sec?.color),
         nextDate,
@@ -134,8 +136,8 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
       const nextDate = computeNextSendAtClient(gm, config.gollionAnchorDate, now, true);
       list.push({
         id: gm.id,
-        taskName: gm.taskName,
-        sectionName: sec?.name || "Gollion",
+        taskName: getLocalizedMessageTitleClient(gm, lang),
+        sectionName: getLocalizedSectionNameClient(sec, lang, "gollion"),
         sectionId: "gollion",
         colorHex: colorNumberToHex(gm.color ?? sec?.color),
         nextDate,
@@ -176,10 +178,10 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
   const storageLabel =
     storageMode === "upstash"
-      ? "Upstash Redis REST"
+      ? t("storageUpstashRedis")
       : storageMode === "kv"
-      ? "Vercel KV"
-      : "Local Preview";
+      ? t("storageVercelKv")
+      : t("storageLocalPreview");
 
   const heartNextDate = useMemo(
     () =>
@@ -221,7 +223,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
           <div className="text-[13.5px] sm:text-[17px] font-bold font-mono tabular-nums mt-1" style={{ color: "var(--warn-text)" }}>
             {gollionCycle.started ? `#${gollionCycle.cycleIndex + 1} · ${t("dayWord")} ${gollionCycle.cycleDay}` : t("stopped")}
           </div>
-          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5">48h Cycle</div>
+          <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5">{t("cycle48hBadge")}</div>
         </div>
 
         <div className="v-surface border v-border rounded-2xl p-2.5 sm:p-3.5">
@@ -235,7 +237,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             {todaysCount}
           </div>
           <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5 tabular-nums">
-            Total: {upcomingQueue.length}
+            {t("totalLabel")}: {upcomingQueue.length}
           </div>
         </div>
 
@@ -245,7 +247,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             <span className="truncate">{t("dbCardTitle")}</span>
           </div>
           <div className="text-[12px] sm:text-[13.5px] font-bold v-text-primary mt-1.5 leading-snug">
-            {storageMode === "local" ? "Local" : "Cloud"}
+            {storageMode === "local" ? t("storageLocalLabel") : t("storageCloudLabel")}
           </div>
           <div className="text-[9.5px] sm:text-[10.5px] v-text-muted mt-0.5 truncate" title={storageLabel}>
             {storageLabel}
@@ -297,7 +299,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              <span>{copiedCronUrl ? t("copiedBtn") : "Copy URL"}</span>
+              <span>{copiedCronUrl ? t("copiedBtn") : t("copyUrlBtn")}</span>
             </button>
           </div>
           <div
@@ -309,7 +311,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
 
           {cronSecretEnabled && (
             <p className="text-[10.5px] font-mono" style={{ color: "var(--warn-text)" }}>
-              CRON_SECRET enabled: ?secret=YOUR_SECRET
+              {t("cronSecretHint")}
             </p>
           )}
 
@@ -324,9 +326,9 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-bold">401 Unauthorized</div>
+                      <div className="font-bold">{t("cronUnauthorizedTitle")}</div>
                       <div className="mt-0.5">
-                        {ext.error || "CRON_SECRET mismatch."} · {formatIsoDateAr(ext.at, lang)}
+                        {ext.error || t("cronUnauthorizedTitle")} · {formatIsoDateAr(ext.at, lang)}
                       </div>
                     </div>
                   </div>
@@ -351,9 +353,9 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                   <div className="flex items-start gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                     <div>
-                      <div className="font-bold">cron-job.org Active</div>
+                      <div className="font-bold">{t("cronActiveLabel")}</div>
                       <div className="mt-0.5">
-                        {formatIsoDateAr(ext.at, lang)} ({ageMin}m)
+                        {formatIsoDateAr(ext.at, lang)} ({ageMin}{t("minuteShort")})
                       </div>
                     </div>
                   </div>
@@ -378,7 +380,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-bold">
-                      {ext ? `Cron idle (${ageMin}m)` : "Waiting for external cron"}
+                      {ext ? `${t("cronIdlePrefix")} (${ageMin}${t("minuteShort")})` : t("cronWaitingExternal")}
                     </div>
                   </div>
                 </div>
@@ -405,7 +407,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                 {formatTime12HourLoc(lastCronResult.riyadh?.hhmm || "", lang)}
               </span>
               <span className="font-mono v-text-secondary tabular-nums">
-                Sent: {lastCronResult.sentCount} · Errors: {lastCronResult.errorCount}
+                {t("cronSentLabel")} {lastCronResult.sentCount} · {t("cronErrorsLabel")} {lastCronResult.errorCount}
               </span>
             </div>
 
@@ -527,7 +529,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="text-[12px] font-semibold v-text-primary truncate">
-                      {gm.taskName}
+                      {getLocalizedMessageTitleClient(gm, lang)}
                     </div>
                     <div className="text-[10.5px] v-text-muted font-mono">
                       {t("dayWord")} {gm.cycleDay} ·{" "}
@@ -551,7 +553,7 @@ export const ScheduleOverviewView: React.FC<ScheduleOverviewViewProps> = ({
             >
               <div className="min-w-0">
                 <div className="text-[12px] font-semibold truncate">
-                  ❤️ {config.sections.heart?.name || "Alliance Heart"}
+                  ❤️ {getLocalizedSectionNameClient(config.sections.heart, lang, "heart")}
                 </div>
                 <div className="text-[10.5px] font-mono opacity-85">
                   {t("dayWord")} {config.allianceHeart.cycleDay || 1} ·{" "}

@@ -82,6 +82,7 @@ export const ThemeLangSwitcher: React.FC<ThemeLangSwitcherProps> = ({
         className="inline-flex items-center gap-1.5 sm:gap-2"
       >
         <span
+          dir={lang === "ar" ? "rtl" : "ltr"}
           className="font-bold whitespace-nowrap select-none"
           style={{ color: activeModeLabelColor }}
         >
