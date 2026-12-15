@@ -1,5 +1,141 @@
 import { DAY_NAMES_BY_LANG, DAY_SHORT_BY_LANG } from "../i18n";
-import { DashboardLang, TrilingualTranslations } from "../types";
+import {
+  AppConfig,
+  BaseScheduledMessage,
+  ChannelConfig,
+  DashboardLang,
+  SectionConfig,
+  TrilingualTranslations
+} from "../types";
+import { normalizeAssignedSectionsClient } from "./permissions";
+
+const DEFAULT_SECTION_NAMES_CLIENT: Record<string, { ar: string; en: string; ru: string }> = {
+  arcadia: { ar: "الغزو الأركادي", en: "Arcadian Invasion", ru: "Аркадийское вторжение" },
+  tank: { ar: "غارة الخزان", en: "Reservoir Raid", ru: "Рейд на хранилище" },
+  siege: { ar: "حصار التحالف", en: "Alliance Siege", ru: "Осада альянса" },
+  gollion: { ar: "فخ الغوليون", en: "Gollion Trap", ru: "Ловушка Голлиона" },
+  events: { ar: "قوة التحدي", en: "Power of Challenge", ru: "Сила испытания" },
+  turbo: { ar: "سلحفاة تيربو", en: "Turbo Turtle", ru: "Турбо-черепаха" },
+  vs: { ar: "تحدي vs", en: "VS Duel", ru: "Дуэль VS" },
+  heart: { ar: "قلب التحالف", en: "Alliance Heart", ru: "Сердце альянса" }
+};
+
+const DEFAULT_CHANNEL_NAMES_CLIENT: Record<string, { ar: string; en: string; ru: string }> = {
+  ch_arcadia: { ar: "قناة الغزو الأركادي", en: "Arcadian Invasion Channel", ru: "Канал Аркадийского вторжения" },
+  ch_tank: { ar: "قناة غارة الخزان", en: "Reservoir Raid Channel", ru: "Канал рейда на хранилище" },
+  ch_siege: { ar: "قناة حصار التحالف", en: "Alliance Siege Channel", ru: "Канал осады альянса" },
+  ch_gollion: { ar: "قناة فخ الغوليون", en: "Gollion Trap Channel", ru: "Канал ловушки Голлиона" },
+  ch_events: { ar: "قناة قوة التحدي", en: "Power of Challenge Channel", ru: "Канал силы испытания" },
+  ch_turbo: { ar: "قناة سلحفاة تيربو", en: "Turbo Turtle Channel", ru: "Канал турбо-черепахи" },
+  ch_vs: { ar: "قناة تحدي vs", en: "VS Duel Channel", ru: "Канал дуэли VS" },
+  ch_heart: { ar: "قلب التحالف", en: "Alliance Heart Channel", ru: "Канал Сердце альянса" }
+};
+
+export function getLocalizedSectionNameClient(
+  section?: Partial<SectionConfig> | null,
+  lang: DashboardLang = "ar",
+  fallbackId = ""
+): string {
+  const sid = section?.id || fallbackId;
+  const tr = section?.translations?.[lang];
+  const candidate = String(tr?.text || tr?.title || "").trim();
+  if (lang === "ar") {
+    return String(section?.name || candidate || DEFAULT_SECTION_NAMES_CLIENT[sid]?.ar || sid || "").trim();
+  }
+  if (candidate && candidate !== section?.name) return candidate;
+  if (candidate && section?.sourceLang === lang) return candidate;
+  return String(
+    candidate || DEFAULT_SECTION_NAMES_CLIENT[sid]?.[lang] || section?.name || sid || ""
+  ).trim();
+}
+
+export function getLocalizedSectionTitleClient(
+  section?: Partial<SectionConfig> | null,
+  lang: DashboardLang = "ar",
+  fallback = ""
+): string {
+  const sid = section?.id || "";
+  const tr = section?.translations?.[lang];
+  const candidate = String(tr?.title || tr?.text || "").trim();
+  if (lang === "ar") {
+    return String(section?.title || section?.name || candidate || fallback || sid).trim();
+  }
+  if (candidate && candidate !== section?.title && candidate !== section?.name) return candidate;
+  return String(
+    candidate ||
+      DEFAULT_SECTION_NAMES_CLIENT[sid]?.[lang] ||
+      section?.title ||
+      section?.name ||
+      fallback ||
+      sid
+  ).trim();
+}
+
+export function getLocalizedChannelNameClient(
+  channel?: Partial<ChannelConfig> | null,
+  lang: DashboardLang = "ar"
+): string {
+  if (!channel) return "";
+  const tr = channel.translations?.[lang];
+  const candidate = String(tr?.text || tr?.title || "").trim();
+  if (lang === "ar") {
+    return String(channel.name || candidate || "").trim();
+  }
+  if (candidate && candidate !== channel.name) return candidate;
+  const defName = channel.id ? DEFAULT_CHANNEL_NAMES_CLIENT[channel.id]?.[lang] : "";
+  const matchesDefaultAr =
+    channel.id && DEFAULT_CHANNEL_NAMES_CLIENT[channel.id]?.ar === String(channel.name || "").trim();
+  if (defName && (!channel.translations?.[lang]?.text || matchesDefaultAr)) {
+    return defName;
+  }
+  return String(candidate || channel.name || "").trim();
+}
+
+export function getLocalizedMessageTitleClient(
+  msg?: Partial<BaseScheduledMessage> | null,
+  lang: DashboardLang = "ar"
+): string {
+  if (!msg) return "";
+  if (lang === "ar") {
+    return String(msg.taskName || msg.translations?.ar?.title || "").trim();
+  }
+  return String(msg.translations?.[lang]?.title || msg.taskName || "").trim();
+}
+
+export function getSectionSupervisorNamesClient(
+  config?: AppConfig | null,
+  sectionId?: string
+): string[] {
+  const sid = String(sectionId || "").trim();
+  if (!config || !sid) return [];
+  const sec = config.sections?.[sid];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const u of config.users || []) {
+    if (!u || u.enabled === false || u.role === "admin") continue;
+    const assigned = normalizeAssignedSectionsClient(u.assignedSections);
+    const isCreator = Boolean(sec?.createdBy && sec.createdBy !== "admin" && sec.createdBy === u.id);
+    if (!assigned.includes(sid) && !isCreator) continue;
+    const display = String(u.name || u.username || "").trim();
+    if (!display || seen.has(display)) continue;
+    seen.add(display);
+    names.push(display);
+  }
+  return names;
+}
+
+export function buildSectionDiscordFooterClient(
+  config?: AppConfig | null,
+  sectionId?: string,
+  suffix = ""
+): string {
+  const supervisors = getSectionSupervisorNamesClient(config, sectionId);
+  const parts = ["valhalla", ...supervisors];
+  if (suffix && String(suffix).trim()) {
+    parts.push(String(suffix).trim());
+  }
+  return parts.join(" • ");
+}
 
 export const DAY_NAMES_AR: Record<number, string> = DAY_NAMES_BY_LANG.ar;
 export const DAY_SHORT_AR: Record<number, string> = DAY_SHORT_BY_LANG.ar;
@@ -200,10 +336,43 @@ export function formatCountdownAr(
   return `${hPad}:${mPad}:${sPad}`;
 }
 
+export function resolveSectionTranslationsClient(
+  section?: SectionConfig | null
+): TrilingualTranslations | null {
+  if (!section) return null;
+  const fallbackTitle = String(section.title || section.name || "").trim();
+  const fallbackName = String(section.name || section.title || "").trim();
+  const tr = section.translations;
+  return {
+    ar: {
+      title: String(tr?.ar?.title || tr?.ar?.text || fallbackTitle).trim(),
+      text: String(tr?.ar?.text || tr?.ar?.title || fallbackName).trim()
+    },
+    en: {
+      title: String(tr?.en?.title || tr?.en?.text || fallbackTitle).trim(),
+      text: String(tr?.en?.text || tr?.en?.title || fallbackName).trim()
+    },
+    ru: {
+      title: String(tr?.ru?.title || tr?.ru?.text || fallbackTitle).trim(),
+      text: String(tr?.ru?.text || tr?.ru?.title || fallbackName).trim()
+    }
+  };
+}
+
+function formatSingleLangDiscordBlockClient(langTitle: string, langText: string, secTitle = ""): string {
+  const cleanSec = String(secTitle || "").trim();
+  const cleanTitle = String(langTitle || "").trim();
+  const cleanText = String(langText || "").trim();
+  const includeSec = Boolean(cleanSec) && cleanSec.toLowerCase() !== cleanTitle.toLowerCase();
+  const header = includeSec && cleanTitle ? `${cleanSec}\n${cleanTitle}` : cleanTitle || cleanSec;
+  return header ? `${header}\n\n${cleanText}` : cleanText;
+}
+
 export function formatTrilingualDiscordBodyClient(
   title: string,
   text: string,
-  translations?: TrilingualTranslations
+  translations?: TrilingualTranslations,
+  sectionTranslations?: TrilingualTranslations | null
 ): string {
   const arTitle = String(translations?.ar?.title || title || "").trim();
   const arText = String(translations?.ar?.text || text || "").trim();
@@ -212,9 +381,19 @@ export function formatTrilingualDiscordBodyClient(
   const ruTitle = String(translations?.ru?.title || arTitle).trim();
   const ruText = String(translations?.ru?.text || arText).trim();
 
-  const arBlock = arTitle ? `${arTitle}\n\n${arText}` : arText;
-  const enBlock = enTitle ? `${enTitle}\n\n${enText}` : enText;
-  const ruBlock = ruTitle ? `${ruTitle}\n\n${ruText}` : ruText;
+  const arSec = sectionTranslations
+    ? String(sectionTranslations?.ar?.title || sectionTranslations?.ar?.text || "").trim()
+    : "";
+  const enSec = sectionTranslations
+    ? String(sectionTranslations?.en?.title || sectionTranslations?.en?.text || "").trim()
+    : "";
+  const ruSec = sectionTranslations
+    ? String(sectionTranslations?.ru?.title || sectionTranslations?.ru?.text || "").trim()
+    : "";
+
+  const arBlock = formatSingleLangDiscordBlockClient(arTitle, arText, arSec);
+  const enBlock = formatSingleLangDiscordBlockClient(enTitle, enText, enSec);
+  const ruBlock = formatSingleLangDiscordBlockClient(ruTitle, ruText, ruSec);
 
   return `${arBlock}\n\n\n------\n\n${enBlock}\n\n------\n\n${ruBlock}`;
 }
