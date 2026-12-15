@@ -17,9 +17,17 @@ import {
   isValidDiscordWebhookUrl,
   resolveEffectiveCardImages,
   sendDiscordEmbed,
+  sendHeartEmptyAlertToChannel,
   sendPasswordResetEmail
 } from "./_lib/discord.js";
-import { computeNextSendAt, drawRandomHeartWinner } from "./_lib/scheduler.js";
+import {
+  computeNextSendAt,
+  drawRandomHeartWinner,
+  enforcePoolWinnerLockOnSave,
+  recordHeartDrawTransition,
+  resolveHeartEmptyAlertTranslations,
+  resolveHeartWinTranslations
+} from "./_lib/scheduler.js";
 import {
   deleteResetRecord,
   deleteSessionRecord,
@@ -190,35 +198,79 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
     return result;
   };
 
-  // Protect channels in unauthorized sections
+  // Protect channels in unauthorized sections & support optional standalone channels (sectionId === "")
   const oldChannels = Array.isArray(existingConfig.channels) ? existingConfig.channels : [];
   const newChannels = Array.isArray(incomingConfig.channels) ? incomingConfig.channels : [];
-  let nextChannels = newChannels;
-  if (!full) {
+  const normalizeCh = (ch, fallbackOwner) =>
+    !ch?.sectionId
+      ? { ...ch, sectionId: "", taskId: "", createdBy: ch.createdBy || fallbackOwner }
+      : { ...ch, createdBy: ch.createdBy || fallbackOwner };
+
+  let nextChannels;
+  if (full) {
+    nextChannels = newChannels.map((ch) => normalizeCh(ch, primaryAdmin ? "admin" : currentUser.id));
+  } else {
+    const canManageOldCh = (ch) =>
+      !ch?.sectionId
+        ? Boolean(ch?.createdBy) && ch.createdBy === currentUser.id
+        : canManageTargetSection(ch.sectionId);
+    const canManageNewCh = (ch) =>
+      !ch?.sectionId
+        ? !ch?.createdBy || ch.createdBy === currentUser.id
+        : canManageTargetSection(ch.sectionId);
+
     nextChannels = [
-      ...oldChannels.filter((ch) => !canManageTargetSection(ch.sectionId)),
-      ...newChannels.filter((ch) => canManageTargetSection(ch.sectionId))
+      ...oldChannels.filter((ch) => !canManageOldCh(ch)),
+      ...newChannels
+        .filter((ch) => canManageNewCh(ch))
+        .map((ch) => normalizeCh(ch, currentUser.id))
     ];
   }
 
-  // Protect allianceHeart & gollionAnchorDate
+  // Protect allianceHeart & enforce winner re-add lock until pool empties
+  const siteAdmin = isSiteAdmin(currentUser);
   const oldHeart = existingConfig.allianceHeart || {};
   const newHeart = incomingConfig.allianceHeart || oldHeart;
-  const nextHeart = !canManageTargetSection("heart")
-    ? oldHeart
-    : primaryAdmin
-    ? newHeart
-    : {
-        ...newHeart,
-        defaultThumbnail: oldHeart.defaultThumbnail || "",
-        defaultImage: oldHeart.defaultImage || "",
-        defaultImagesConfirmed: Boolean(oldHeart.defaultImagesConfirmed)
-      };
+  let nextHeart;
+  if (!canManageTargetSection("heart")) {
+    nextHeart = oldHeart;
+  } else {
+    const oldPool = Array.isArray(oldHeart.pool) ? oldHeart.pool : [];
+    const oldCycleWinners = Array.isArray(oldHeart.cycleWinners) ? oldHeart.cycleWinners : [];
+    const incomingResetByAdmin =
+      (siteAdmin || full) &&
+      Array.isArray(newHeart.winners) &&
+      newHeart.winners.length === 0 &&
+      Array.isArray(newHeart.cycleWinners) &&
+      newHeart.cycleWinners.length === 0;
+
+    const lockedPool = incomingResetByAdmin
+      ? Array.isArray(newHeart.pool)
+        ? newHeart.pool
+        : []
+      : enforcePoolWinnerLockOnSave(newHeart.pool, oldPool, oldCycleWinners);
+
+    const nextCycleWinners =
+      incomingResetByAdmin || lockedPool.length === 0 ? [] : oldCycleWinners;
+
+    nextHeart = {
+      ...newHeart,
+      pool: lockedPool,
+      winners: siteAdmin || full ? newHeart.winners : oldHeart.winners || [],
+      cycleWinners: nextCycleWinners,
+      emptyAlertChannelId:
+        siteAdmin || full ? newHeart.emptyAlertChannelId ?? "" : oldHeart.emptyAlertChannelId || "",
+      defaultThumbnail: primaryAdmin ? newHeart.defaultThumbnail ?? oldHeart.defaultThumbnail ?? "" : oldHeart.defaultThumbnail || "",
+      defaultImage: primaryAdmin ? newHeart.defaultImage ?? oldHeart.defaultImage ?? "" : oldHeart.defaultImage || "",
+      defaultImagesConfirmed: primaryAdmin
+        ? Boolean(newHeart.defaultImagesConfirmed)
+        : Boolean(oldHeart.defaultImagesConfirmed)
+    };
+  }
 
   const canChangeAnchor =
     full || canManageTargetSection("gollion") || canManageTargetSection("heart");
 
-  const siteAdmin = isSiteAdmin(currentUser);
   return {
     ...incomingConfig,
     siteTranslationApiKey: siteAdmin
@@ -293,7 +345,50 @@ async function ensureMessagesTranslatedAndScheduled(config) {
 
   const weeklyMessages = await processList(config.weeklyMessages, false);
   const gollionMessages = await processList(config.gollionMessages, true);
-  return { ...config, weeklyMessages, gollionMessages };
+
+  let nextHeart = config.allianceHeart;
+  if (nextHeart && (nextHeart.needsTranslation || nextHeart.emptyAlertNeedsTranslation) && Date.now() < deadlineMs) {
+    const heartApiKey = resolveTranslationApiKey(config, "heart");
+    const heartTitle = config.sections?.heart?.title || config.sections?.heart?.name || "❤️ قلب التحالف";
+    if (nextHeart.needsTranslation && nextHeart.winTemplate) {
+      try {
+        const tr = await translateTitleAndText({
+          title: heartTitle,
+          text: nextHeart.winTemplate,
+          sourceLang: nextHeart.sourceLang,
+          apiKey: heartApiKey
+        });
+        nextHeart = {
+          ...nextHeart,
+          sourceLang: tr.sourceLang,
+          translations: tr.translations,
+          needsTranslation: false
+        };
+      } catch {
+        // ignore rate limit and retry on next save/draw
+      }
+    }
+    if (nextHeart.emptyAlertNeedsTranslation && nextHeart.emptyAlertTemplate && Date.now() < deadlineMs) {
+      try {
+        const trAlert = await translateTitleAndText({
+          title: nextHeart.emptyAlertTitle || "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»",
+          text: nextHeart.emptyAlertTemplate,
+          sourceLang: nextHeart.emptyAlertSourceLang,
+          apiKey: heartApiKey
+        });
+        nextHeart = {
+          ...nextHeart,
+          emptyAlertSourceLang: trAlert.sourceLang,
+          emptyAlertTranslations: trAlert.translations,
+          emptyAlertNeedsTranslation: false
+        };
+      } catch {
+        // ignore rate limit and retry on next save/draw
+      }
+    }
+  }
+
+  return { ...config, weeklyMessages, gollionMessages, allianceHeart: nextHeart };
 }
 
 export default async function handler(req, res) {
@@ -1192,33 +1287,78 @@ export default async function handler(req, res) {
       });
     }
 
+    if (action === "test_heart_empty_alert") {
+      if (!isSiteAdm && !hasFull) {
+        return sendJson(res, 403, { ok: false, error: "هذا الاختبار متاح للأدمن أو ذوي الصلاحيات الكاملة فقط." });
+      }
+      let heart = config.allianceHeart || {};
+      const heartSection = config.sections?.heart || DEFAULT_CONFIG.sections.heart;
+      if (heart.emptyAlertNeedsTranslation && heart.emptyAlertTemplate) {
+        try {
+          const apiKey = resolveTranslationApiKey(config, "heart");
+          const tr = await translateTitleAndText({
+            title: heart.emptyAlertTitle || "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»",
+            text: heart.emptyAlertTemplate,
+            sourceLang: heart.emptyAlertSourceLang,
+            apiKey
+          });
+          heart = {
+            ...heart,
+            emptyAlertSourceLang: tr.sourceLang,
+            emptyAlertTranslations: tr.translations,
+            emptyAlertNeedsTranslation: false
+          };
+        } catch {
+          // fallback to current text
+        }
+      }
+      const alertTranslations = resolveHeartEmptyAlertTranslations(heart);
+      const heartImgs = resolveEffectiveCardImages(heart, heartSection);
+      const resAlert = await sendHeartEmptyAlertToChannel(config, {
+        heart,
+        heartSection,
+        heartImgs,
+        alertTranslations
+      });
+      return sendJson(res, resAlert.ok ? 200 : 400, {
+        ok: resAlert.ok,
+        error: resAlert.error,
+        channelName: resAlert.channelName || null
+      });
+    }
+
     if (action === "draw_heart") {
       const sendToDiscord = Boolean(body?.sendToDiscord);
-      const heart = config.allianceHeart || {};
+      let heart = config.allianceHeart || {};
       const pool = Array.isArray(heart.pool) ? heart.pool : [];
       if (pool.length === 0) {
         return sendJson(res, 400, { ok: false, error: "قائمة أسماء قرعة قلب التحالف فارغة حالياً." });
       }
 
-      const { winner, remainingPool } = drawRandomHeartWinner(pool);
+      const { winner } = drawRandomHeartWinner(pool);
       const heartSection = config.sections?.heart || DEFAULT_CONFIG.sections.heart;
 
-      const baseTr = heart.translations || DEFAULT_CONFIG.allianceHeart.translations;
-      const renderedTranslations = {
-        ar: {
-          title: baseTr.ar?.title || heartSection.title,
-          text: String(baseTr.ar?.text || heart.winTemplate || "").replace(/\{name\}/g, winner)
-        },
-        en: {
-          title: baseTr.en?.title || "❤️ Alliance Heart",
-          text: String(baseTr.en?.text || heart.winTemplate || "").replace(/\{name\}/g, winner)
-        },
-        ru: {
-          title: baseTr.ru?.title || "❤️ Сердце альянса",
-          text: String(baseTr.ru?.text || heart.winTemplate || "").replace(/\{name\}/g, winner)
+      if (heart.needsTranslation && heart.winTemplate) {
+        try {
+          const apiKey = resolveTranslationApiKey(config, "heart");
+          const tr = await translateTitleAndText({
+            title: heartSection.title || heartSection.name,
+            text: heart.winTemplate,
+            sourceLang: heart.sourceLang,
+            apiKey
+          });
+          heart = {
+            ...heart,
+            sourceLang: tr.sourceLang,
+            translations: tr.translations,
+            needsTranslation: false
+          };
+        } catch {
+          // fallback to winTemplate text cleanly
         }
-      };
+      }
 
+      const renderedTranslations = resolveHeartWinTranslations(heart, heartSection, winner);
       const effectiveImgs = resolveEffectiveCardImages(heart, heartSection);
       let sentToDiscordOk = false;
       let discordError = null;
@@ -1241,27 +1381,63 @@ export default async function handler(req, res) {
         }
       }
 
+      const now = new Date();
       const winnerRecord = {
         id: `hw_${Date.now()}`,
         name: winner,
-        drawnAt: new Date().toISOString(),
+        drawnAt: now.toISOString(),
         cycleIndex: null,
         manual: true,
         sentToDiscord: sentToDiscordOk
       };
 
+      let nextHeart = recordHeartDrawTransition(heart, winner, winnerRecord, now);
+
+      // If all raffle pool names are now exhausted, immediately send empty-pool alert ONLY to selected emptyAlertChannelId
+      let emptyAlertSent = false;
+      let emptyAlertError = null;
+      if (nextHeart.pool.length === 0 && sendToDiscord && String(nextHeart.emptyAlertChannelId || "").trim()) {
+        if (nextHeart.emptyAlertNeedsTranslation && nextHeart.emptyAlertTemplate) {
+          try {
+            const apiKey = resolveTranslationApiKey(config, "heart");
+            const trAlert = await translateTitleAndText({
+              title: nextHeart.emptyAlertTitle || "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»",
+              text: nextHeart.emptyAlertTemplate,
+              sourceLang: nextHeart.emptyAlertSourceLang,
+              apiKey
+            });
+            nextHeart = {
+              ...nextHeart,
+              emptyAlertSourceLang: trAlert.sourceLang,
+              emptyAlertTranslations: trAlert.translations,
+              emptyAlertNeedsTranslation: false
+            };
+          } catch {
+            // fallback cleanly
+          }
+        }
+        const alertTr = resolveHeartEmptyAlertTranslations(nextHeart);
+        const resAlert = await sendHeartEmptyAlertToChannel(config, {
+          heart: nextHeart,
+          heartSection,
+          heartImgs: effectiveImgs,
+          alertTranslations: alertTr
+        });
+        emptyAlertSent = Boolean(resAlert.ok);
+        if (resAlert.ok) {
+          nextHeart = { ...nextHeart, lastEmptyAlertAt: now.toISOString() };
+        } else if (!resAlert.skipped) {
+          emptyAlertError = resAlert.error || null;
+        }
+      }
+
       const nextConfig = {
         ...config,
-        allianceHeart: {
-          ...heart,
-          pool: remainingPool,
-          winners: [winnerRecord, ...(Array.isArray(heart.winners) ? heart.winners : [])].slice(0, 100),
-          emptyCycleStartedAt: remainingPool.length === 0 ? new Date().toISOString() : null
-        },
+        allianceHeart: nextHeart,
         auditLog: appendAuditLogEntry(config.auditLog, {
           actor: currentUser,
           action: "draw_heart",
-          details: `سحب قلب التحالف — الفائز: ${winner}${sendToDiscord ? " (أُرسل لـ Discord)" : ""}`
+          details: `سحب قلب التحالف — الفائز: ${winner}${sendToDiscord ? " (أُرسل لـ Discord)" : ""}${nextHeart.pool.length === 0 ? " · انتهت أسماء القائمة" : ""}`
         })
       };
 
@@ -1271,6 +1447,9 @@ export default async function handler(req, res) {
         winner: winnerRecord,
         sentToDiscord: sentToDiscordOk,
         discordError,
+        emptyAlertSent,
+        emptyAlertError,
+        poolRemaining: nextHeart.pool.length,
         storageMode,
         config: sanitizeConfigForClient(saved, currentUser)
       });
