@@ -1,5 +1,7 @@
 import {
   buildDefaultTranslationsForMessage,
+  DEFAULT_CHANNEL_TRANSLATIONS,
+  DEFAULT_SECTION_TRANSLATIONS,
   HEART_EMPTY_ALERT_TRANSLATIONS,
   HEART_TEMPLATE_TRANSLATIONS
 } from "./defaultTranslations.js";
@@ -38,7 +40,9 @@ export const DEFAULT_USERS = [
     permissions: {
       fullAccess: true,
       canInviteUsers: true,
-      canManageSupervisors: true
+      canManageSupervisors: true,
+      canRunCheck: true,
+      canManageSectionsReview: true
     },
     enabled: true,
     createdAt: "2026-12-09T00:00:00.000Z",
@@ -51,6 +55,10 @@ export const DEFAULT_SECTIONS = {
     id: "arcadia",
     name: "الغزو الأركادي",
     title: "🚨 الغزو الأركادي",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.arcadia,
     icon: "swords",
     color: 0xE74C3C,
     enabled: true,
@@ -66,6 +74,10 @@ export const DEFAULT_SECTIONS = {
     id: "tank",
     name: "غارة الخزان",
     title: "🔵 غارة الخزان",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.tank,
     icon: "shield",
     color: 0x3498DB,
     enabled: true,
@@ -81,6 +93,10 @@ export const DEFAULT_SECTIONS = {
     id: "siege",
     name: "حصار التحالف",
     title: "🛡️ حصار التحالف",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.siege,
     icon: "crown",
     color: 0xF1C40F,
     enabled: true,
@@ -96,6 +112,10 @@ export const DEFAULT_SECTIONS = {
     id: "gollion",
     name: "فخ الغوليون",
     title: "🔥 فخ الغوليون",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.gollion,
     icon: "flame",
     color: 0xE67E22,
     enabled: true,
@@ -111,6 +131,10 @@ export const DEFAULT_SECTIONS = {
     id: "events",
     name: "قوة التحدي",
     title: "⚡ قوة التحدي",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.events,
     icon: "trophy",
     color: 0xF1C40F,
     enabled: true,
@@ -126,6 +150,10 @@ export const DEFAULT_SECTIONS = {
     id: "turbo",
     name: "سلحفاة تيربو",
     title: "🐢 سلحفاة تيربو",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.turbo,
     icon: "zap",
     color: 0x2ECC71,
     enabled: true,
@@ -141,6 +169,10 @@ export const DEFAULT_SECTIONS = {
     id: "vs",
     name: "تحدي vs",
     title: "⚔️ تحدي vs",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.vs,
     icon: "crosshair",
     color: 0x9B59B6,
     enabled: true,
@@ -156,6 +188,10 @@ export const DEFAULT_SECTIONS = {
     id: "heart",
     name: "قلب التحالف",
     title: "❤️ قلب التحالف",
+    autoTranslate: true,
+    sourceLang: "ar",
+    needsTranslation: false,
+    translations: DEFAULT_SECTION_TRANSLATIONS.heart,
     icon: "heart",
     color: 0xFF4D6D,
     enabled: true,
@@ -170,14 +206,14 @@ export const DEFAULT_SECTIONS = {
 };
 
 export const DEFAULT_CHANNELS = [
-  { id: "ch_arcadia", name: "قناة الغزو الأركادي", webhook: DEFAULT_WEBHOOKS.arcadia, sectionId: "arcadia", taskId: "", enabled: true },
-  { id: "ch_tank",    name: "قناة غارة الخزان",    webhook: DEFAULT_WEBHOOKS.tank,    sectionId: "tank",    taskId: "", enabled: true },
-  { id: "ch_siege",   name: "قناة حصار التحالف",   webhook: DEFAULT_WEBHOOKS.siege,   sectionId: "siege",   taskId: "", enabled: true },
-  { id: "ch_gollion", name: "قناة فخ الغوليون",   webhook: DEFAULT_WEBHOOKS.gollion, sectionId: "gollion", taskId: "", enabled: true },
-  { id: "ch_events",  name: "قناة قوة التحدي",     webhook: DEFAULT_WEBHOOKS.events,  sectionId: "events",  taskId: "", enabled: true },
-  { id: "ch_turbo",   name: "قناة سلحفاة تيربو",   webhook: DEFAULT_WEBHOOKS.turbo,   sectionId: "turbo",   taskId: "", enabled: true },
-  { id: "ch_vs",      name: "قناة تحدي vs",        webhook: DEFAULT_WEBHOOKS.vs,      sectionId: "vs",      taskId: "", enabled: true },
-  { id: "ch_heart",   name: "قلب التحالف",         webhook: DEFAULT_WEBHOOKS.heart,   sectionId: "heart",   taskId: "", enabled: true }
+  { id: "ch_arcadia", name: "قناة الغزو الأركادي", webhook: DEFAULT_WEBHOOKS.arcadia, sectionId: "arcadia", taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_arcadia },
+  { id: "ch_tank",    name: "قناة غارة الخزان",    webhook: DEFAULT_WEBHOOKS.tank,    sectionId: "tank",    taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_tank },
+  { id: "ch_siege",   name: "قناة حصار التحالف",   webhook: DEFAULT_WEBHOOKS.siege,   sectionId: "siege",   taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_siege },
+  { id: "ch_gollion", name: "قناة فخ الغوليون",   webhook: DEFAULT_WEBHOOKS.gollion, sectionId: "gollion", taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_gollion },
+  { id: "ch_events",  name: "قناة قوة التحدي",     webhook: DEFAULT_WEBHOOKS.events,  sectionId: "events",  taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_events },
+  { id: "ch_turbo",   name: "قناة سلحفاة تيربو",   webhook: DEFAULT_WEBHOOKS.turbo,   sectionId: "turbo",   taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_turbo },
+  { id: "ch_vs",      name: "قناة تحدي vs",        webhook: DEFAULT_WEBHOOKS.vs,      sectionId: "vs",      taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_vs },
+  { id: "ch_heart",   name: "قلب التحالف",         webhook: DEFAULT_WEBHOOKS.heart,   sectionId: "heart",   taskId: "", enabled: true, autoTranslate: true, sourceLang: "ar", needsTranslation: false, translations: DEFAULT_CHANNEL_TRANSLATIONS.ch_heart }
 ];
 
 export const DEFAULT_HEART_CONFIG = {
@@ -1358,6 +1394,8 @@ function hydrateMessage(m) {
     defaultThumbnail: m.defaultThumbnail || "",
     defaultImage: m.defaultImage || "",
     defaultImagesConfirmed: Boolean(m.defaultImagesConfirmed),
+    autoTranslate: true,
+    reviewStatus: "approved",
     sourceLang: "ar",
     translations: buildDefaultTranslationsForMessage(m)
   };
@@ -1366,6 +1404,13 @@ function hydrateMessage(m) {
 export const DEFAULT_CONFIG = {
   siteName: "إدارة تنبيهات Valhalla",
   siteTranslationApiKey: "",
+  reviewAlertChannelId: "",
+  reviewAlerts: [],
+  reviewDispatchState: {
+    firstPendingEventAt: null,
+    lastPendingEventAt: null,
+    lastDiscordAlertAt: null
+  },
   auth: DEFAULT_AUTH,
   users: DEFAULT_USERS,
   gollionAnchorDate: "2026-12-09",

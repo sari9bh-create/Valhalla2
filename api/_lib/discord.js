@@ -1,5 +1,35 @@
 import nodemailer from "nodemailer";
-import { formatTrilingualDiscordBody } from "./translator.js";
+import { normalizeAssignedSections } from "./rbac.js";
+import { formatTrilingualDiscordBody, resolveSectionTranslations } from "./translator.js";
+
+export function getSectionSupervisorNames(config, sectionId) {
+  const sid = String(sectionId || "").trim();
+  if (!sid) return [];
+  const sec = config?.sections?.[sid] || null;
+  const users = Array.isArray(config?.users) ? config.users : [];
+  const names = [];
+  const seen = new Set();
+  for (const u of users) {
+    if (!u || u.enabled === false || u.role === "admin") continue;
+    const assigned = normalizeAssignedSections(u.assignedSections);
+    const isCreator = Boolean(sec?.createdBy && sec.createdBy !== "admin" && sec.createdBy === u.id);
+    if (!assigned.includes(sid) && !isCreator) continue;
+    const display = String(u.name || u.username || "").trim();
+    if (!display || seen.has(display)) continue;
+    seen.add(display);
+    names.push(display);
+  }
+  return names;
+}
+
+export function buildSectionDiscordFooter(config, sectionId, suffix = "") {
+  const supervisors = getSectionSupervisorNames(config, sectionId);
+  const parts = ["valhalla", ...supervisors];
+  if (suffix && String(suffix).trim()) {
+    parts.push(String(suffix).trim());
+  }
+  return parts.join(" • ");
+}
 
 const ALLOWED_DISCORD_HOSTS = new Set([
   "discord.com",
@@ -212,13 +242,16 @@ export async function dispatchMessageToChannels(
     { thumbnail, image, defaultThumbnail, defaultImage },
     section
   );
+  const sectionTranslations = resolveSectionTranslations(section);
 
   const formattedBody = formatTrilingualDiscordBody({
     title: messageTitle || title || section.title || section.name,
     text,
-    translations
+    translations,
+    sectionTranslations
   });
 
+  const resolvedFooterText = footerText || buildSectionDiscordFooter(config, sectionId);
   const results = [];
   for (const ch of channels) {
     const res = await sendDiscordEmbed({
@@ -228,7 +261,7 @@ export async function dispatchMessageToChannels(
       color: effectiveColor,
       thumbnail: resolvedImages.thumbnail,
       image: resolvedImages.image,
-      footerText
+      footerText: resolvedFooterText
     });
     results.push({
       channelId: ch.id,
@@ -281,7 +314,7 @@ export async function sendHeartEmptyAlertToChannel(
     color: heartSection?.color ?? 0xFF4D6D,
     thumbnail: heartImgs?.thumbnail || "",
     image: heartImgs?.image || "",
-    footerText: "إدارة تنبيهات Valhalla"
+    footerText: buildSectionDiscordFooter(config, "heart")
   });
 
   return {
@@ -289,6 +322,66 @@ export async function sendHeartEmptyAlertToChannel(
     channelId: targetChannel.id,
     channelName: targetChannel.name
   };
+}
+
+export async function sendReviewRequiredDiscordAlert(
+  config,
+  { alertItem = null, pendingItems = null, section = null, reason = "initial_batch" } = {}
+) {
+  const alertChannelId = String(config?.reviewAlertChannelId || "").trim();
+  const targetChannel = alertChannelId
+    ? (config?.channels || []).find((ch) => ch && ch.id === alertChannelId && ch.enabled)
+    : null;
+
+  if (!targetChannel) {
+    return { ok: false, skipped: true };
+  }
+
+  const items =
+    Array.isArray(pendingItems) && pendingItems.length > 0
+      ? pendingItems
+      : alertItem
+      ? [alertItem]
+      : [];
+
+  const isReminder = reason === "reminder_5h";
+  const listLines = items.slice(0, 10).map((it) => {
+    const secLabel =
+      config?.sections?.[it.sectionId]?.name ||
+      section?.name ||
+      it.sectionName ||
+      it.sectionId ||
+      "—";
+    const taskLabel = it.taskName || "—";
+    const ed = it.editedByName || "مشرف";
+    return `• **${secLabel}** — ${taskLabel} (${ed})`;
+  });
+  const extraCount = items.length > 10 ? `\n• ... (+${items.length - 10})` : "";
+  const itemsBlock = listLines.length > 0 ? `\n\n${listLines.join("\n")}${extraCount}` : "";
+
+  const arNotice =
+    "عزيزي مشرف إدارة الأقسام، توجد رسالة قام بتعديلها أو إضافتها، الرجاء التوجه إلى الموقع ومراجعة الرسالة.";
+  const enNotice =
+    "Dear Sections Management Supervisor, a message has been edited or added. Please open the dashboard and review it.";
+  const ruNotice =
+    "Уважаемый руководитель управления разделами, сообщение было изменено или добавлено. Пожалуйста, перейдите на сайт и проверьте его.";
+
+  const title = isReminder
+    ? `⏰ تذكير مراجعة الرسائل (${items.length}) — إدارة الأقسام`
+    : `🔴 رسالة بانتظار المراجعة (${items.length || 1}) — إدارة الأقسام`;
+
+  const description =
+    `🇸🇦 **العربية**\n${arNotice}${itemsBlock}\n\n` +
+    `🇬🇧 **English**\n${enNotice} (${items.length || 1})\n\n` +
+    `🇷🇺 **Русский**\n${ruNotice} (${items.length || 1})`;
+
+  return sendDiscordEmbed({
+    webhookUrl: targetChannel.webhook,
+    title,
+    description,
+    color: 0xEF4444,
+    footerText: "valhalla"
+  });
 }
 
 function escapeHtml(val) {

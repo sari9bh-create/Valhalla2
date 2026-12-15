@@ -384,7 +384,7 @@ export function evaluateCronTick(config, now = new Date()) {
       offsetMin === 0 ? gollionInfo : getGollionCycleDayInfo(config?.gollionAnchorDate, checkDate);
 
     for (const msg of config?.weeklyMessages || []) {
-      if (!msg || !msg.enabled || seenWeeklyIds.has(msg.id)) continue;
+      if (!msg || !msg.enabled || msg.pendingInitialReview || seenWeeklyIds.has(msg.id)) continue;
       if (!isSectionEnabled(config, msg.channel)) continue;
       if (!Array.isArray(msg.days) || !msg.days.includes(checkRiyadh.dayOfWeek)) continue;
       if (!Array.isArray(msg.times) || !msg.times.includes(checkRiyadh.hhmm)) continue;
@@ -398,7 +398,7 @@ export function evaluateCronTick(config, now = new Date()) {
 
     if (checkGollion && checkGollion.started) {
       for (const msg of config?.gollionMessages || []) {
-        if (!msg || !msg.enabled || seenGollionIds.has(msg.id)) continue;
+        if (!msg || !msg.enabled || msg.pendingInitialReview || seenGollionIds.has(msg.id)) continue;
         if (!isSectionEnabled(config, msg.channel)) continue;
         const targetCycleDay = msg.cycleDay === 2 ? 2 : 1;
         if (targetCycleDay !== checkGollion.cycleDay) continue;
@@ -453,5 +453,170 @@ export function evaluateCronTick(config, now = new Date()) {
     dueWeekly,
     dueGollion,
     heartAction
+  };
+}
+
+export const REVIEW_ALERT_BATCH_DELAY_MS = 5 * 60 * 1000;
+export const REVIEW_ALERT_REPEAT_INTERVAL_MS = 5 * 60 * 60 * 1000;
+
+export function collectPendingReviewItems(config) {
+  const items = [];
+  const sections = config?.sections || {};
+  const addList = (list, itemType) => {
+    for (const m of list || []) {
+      if (!m) continue;
+      if (m.reviewStatus === "pending_review" || m.pendingInitialReview || m.pendingEdit) {
+        const draft = m.pendingEdit || {};
+        items.push({
+          itemType,
+          messageId: m.id,
+          sectionId: m.channel || "",
+          sectionName: sections[m.channel]?.name || m.channel || "",
+          taskName: draft.taskName || m.taskName || "",
+          editedBy: draft.editedBy || "",
+          editedByName: draft.editedByName || "",
+          editedAt: draft.editedAt || ""
+        });
+      }
+    }
+  };
+  addList(config?.weeklyMessages, "weekly");
+  addList(config?.gollionMessages, "gollion");
+
+  const heart = config?.allianceHeart || {};
+  if (heart.winReviewStatus === "pending_review" || heart.winPendingEdit) {
+    const draft = heart.winPendingEdit || {};
+    items.push({
+      itemType: "heart_win",
+      messageId: "heart_win",
+      sectionId: "heart",
+      sectionName: sections.heart?.name || "قلب التحالف",
+      taskName: draft.taskName || "رسالة إعلان الفائز — قلب التحالف",
+      editedBy: draft.editedBy || "",
+      editedByName: draft.editedByName || "",
+      editedAt: draft.editedAt || ""
+    });
+  }
+  if (heart.emptyAlertReviewStatus === "pending_review" || heart.emptyAlertPendingEdit) {
+    const draft = heart.emptyAlertPendingEdit || {};
+    items.push({
+      itemType: "heart_empty",
+      messageId: "heart_empty",
+      sectionId: "heart",
+      sectionName: sections.heart?.name || "قلب التحالف",
+      taskName: draft.taskName || "رسالة تنبيه انتهاء أسماء القرعة",
+      editedBy: draft.editedBy || "",
+      editedByName: draft.editedByName || "",
+      editedAt: draft.editedAt || ""
+    });
+  }
+  return items;
+}
+
+export function evaluateReviewAlertDispatch(config, now = new Date()) {
+  const pendingItems = collectPendingReviewItems(config);
+  const state =
+    config?.reviewDispatchState && typeof config.reviewDispatchState === "object"
+      ? config.reviewDispatchState
+      : {};
+  const hasAnyState = Boolean(
+    state.firstPendingEventAt || state.lastPendingEventAt || state.lastDiscordAlertAt
+  );
+
+  if (pendingItems.length === 0) {
+    return {
+      due: false,
+      reason: "none",
+      pendingItems: [],
+      pendingCount: 0,
+      shouldResetState: hasAnyState
+    };
+  }
+
+  const alertChannelId = String(config?.reviewAlertChannelId || "").trim();
+  const targetChannel = alertChannelId
+    ? (config?.channels || []).find((ch) => ch && ch.id === alertChannelId && ch.enabled)
+    : null;
+  if (!targetChannel) {
+    return {
+      due: false,
+      reason: "no_channel",
+      pendingItems,
+      pendingCount: pendingItems.length,
+      shouldResetState: false
+    };
+  }
+
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  let maxItemEditMs = 0;
+  for (const item of pendingItems) {
+    if (item.editedAt) {
+      const ms = Date.parse(item.editedAt);
+      if (Number.isFinite(ms) && ms > maxItemEditMs) {
+        maxItemEditMs = ms;
+      }
+    }
+  }
+  const stateLastMs = state.lastPendingEventAt ? Date.parse(state.lastPendingEventAt) : 0;
+  const stateFirstMs = state.firstPendingEventAt ? Date.parse(state.firstPendingEventAt) : 0;
+  const lastAlertMs = state.lastDiscordAlertAt ? Date.parse(state.lastDiscordAlertAt) : 0;
+  const latestEditMs = Math.max(
+    Number.isFinite(maxItemEditMs) ? maxItemEditMs : 0,
+    Number.isFinite(stateLastMs) ? stateLastMs : 0
+  );
+
+  // If edits exist without any timestamp (legacy/manual), wait 5m from now unless state exists
+  if (!latestEditMs && !stateFirstMs) {
+    return {
+      due: false,
+      reason: "waiting_batch",
+      pendingItems,
+      pendingCount: pendingItems.length,
+      shouldResetState: false
+    };
+  }
+
+  const effectiveLatestMs = latestEditMs || stateFirstMs;
+  const hasUnalertedEdits = !lastAlertMs || effectiveLatestMs > lastAlertMs;
+
+  if (hasUnalertedEdits) {
+    const waitElapsed = nowMs - effectiveLatestMs;
+    if (waitElapsed >= REVIEW_ALERT_BATCH_DELAY_MS) {
+      return {
+        due: true,
+        reason: lastAlertMs ? "new_batch" : "initial_batch",
+        pendingItems,
+        pendingCount: pendingItems.length,
+        shouldResetState: false
+      };
+    }
+    return {
+      due: false,
+      reason: "waiting_batch",
+      pendingItems,
+      pendingCount: pendingItems.length,
+      waitRemainingMs: Math.max(0, REVIEW_ALERT_BATCH_DELAY_MS - waitElapsed),
+      shouldResetState: false
+    };
+  }
+
+  const reminderElapsed = nowMs - lastAlertMs;
+  if (reminderElapsed >= REVIEW_ALERT_REPEAT_INTERVAL_MS) {
+    return {
+      due: true,
+      reason: "reminder_5h",
+      pendingItems,
+      pendingCount: pendingItems.length,
+      shouldResetState: false
+    };
+  }
+
+  return {
+    due: false,
+    reason: "waiting_reminder",
+    pendingItems,
+    pendingCount: pendingItems.length,
+    nextReminderRemainingMs: Math.max(0, REVIEW_ALERT_REPEAT_INTERVAL_MS - reminderElapsed),
+    shouldResetState: false
   };
 }

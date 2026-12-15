@@ -403,3 +403,88 @@ export const HEART_EMPTY_ALERT_TRANSLATIONS = {
   }
 };
 
+export const DEFAULT_SECTION_TRANSLATIONS = {
+  arcadia: {
+    ar: { title: "🚨 الغزو الأركادي", text: "الغزو الأركادي" },
+    en: { title: "🚨 Arcadian Invasion", text: "Arcadian Invasion" },
+    ru: { title: "🚨 Аркадийское вторжение", text: "Аркадийское вторжение" }
+  },
+  tank: {
+    ar: { title: "🔵 غارة الخزان", text: "غارة الخزان" },
+    en: { title: "🔵 Reservoir Raid", text: "Reservoir Raid" },
+    ru: { title: "🔵 Рейд на хранилище", text: "Рейд на хранилище" }
+  },
+  siege: {
+    ar: { title: "🛡️ حصار التحالف", text: "حصار التحالف" },
+    en: { title: "🛡️ Alliance Siege", text: "Alliance Siege" },
+    ru: { title: "🛡️ Осада альянса", text: "Осада альянса" }
+  },
+  gollion: {
+    ar: { title: "🔥 فخ الغوليون", text: "فخ الغوليون" },
+    en: { title: "🔥 Gollion Trap", text: "Gollion Trap" },
+    ru: { title: "🔥 Ловушка Голлиона", text: "Ловушка Голлиона" }
+  },
+  events: {
+    ar: { title: "⚡ قوة التحدي", text: "قوة التحدي" },
+    en: { title: "⚡ Power of Challenge", text: "Power of Challenge" },
+    ru: { title: "⚡ Сила испытания", text: "Сила испытания" }
+  },
+  turbo: {
+    ar: { title: "🐢 سلحفاة تيربو", text: "سلحفاة تيربو" },
+    en: { title: "🐢 Turbo Turtle", text: "Turbo Turtle" },
+    ru: { title: "🐢 Турбо-черепаха", text: "Турбо-черепаха" }
+  },
+  vs: {
+    ar: { title: "⚔️ تحدي vs", text: "تحدي vs" },
+    en: { title: "⚔️ VS Duel", text: "VS Duel" },
+    ru: { title: "⚔️ Дуэль VS", text: "Дуэль VS" }
+  },
+  heart: {
+    ar: { title: "❤️ قلب التحالف", text: "قلب التحالف" },
+    en: { title: "❤️ Alliance Heart", text: "Alliance Heart" },
+    ru: { title: "❤️ Сердце альянса", text: "Сердце альянса" }
+  }
+};
+
+export const DEFAULT_CHANNEL_TRANSLATIONS = {
+  ch_arcadia: {
+    ar: { title: "قناة الغزو الأركادي", text: "قناة الغزو الأركادي" },
+    en: { title: "Arcadian Invasion Channel", text: "Arcadian Invasion Channel" },
+    ru: { title: "Канал Аркадийского вторжения", text: "Канал Аркадийского вторжения" }
+  },
+  ch_tank: {
+    ar: { title: "قناة غارة الخزان", text: "قناة غارة الخزان" },
+    en: { title: "Reservoir Raid Channel", text: "Reservoir Raid Channel" },
+    ru: { title: "Канал рейда на хранилище", text: "Канал рейда на хранилище" }
+  },
+  ch_siege: {
+    ar: { title: "قناة حصار التحالف", text: "قناة حصار التحالف" },
+    en: { title: "Alliance Siege Channel", text: "Alliance Siege Channel" },
+    ru: { title: "Канал осады альянса", text: "Канал осады альянса" }
+  },
+  ch_gollion: {
+    ar: { title: "قناة فخ الغوليون", text: "قناة فخ الغوليون" },
+    en: { title: "Gollion Trap Channel", text: "Gollion Trap Channel" },
+    ru: { title: "Канал ловушки Голлиона", text: "Канал ловушки Голлиона" }
+  },
+  ch_events: {
+    ar: { title: "قناة قوة التحدي", text: "قناة قوة التحدي" },
+    en: { title: "Power of Challenge Channel", text: "Power of Challenge Channel" },
+    ru: { title: "Канал силы испытания", text: "Канал силы испытания" }
+  },
+  ch_turbo: {
+    ar: { title: "قناة سلحفاة تيربو", text: "قناة سلحفاة تيربو" },
+    en: { title: "Turbo Turtle Channel", text: "Turbo Turtle Channel" },
+    ru: { title: "Канал турбо-черепахи", text: "Канал турбо-черепахи" }
+  },
+  ch_vs: {
+    ar: { title: "قناة تحدي vs", text: "قناة تحدي vs" },
+    en: { title: "VS Duel Channel", text: "VS Duel Channel" },
+    ru: { title: "Канал дуэли VS", text: "Канал дуэли VS" }
+  },
+  ch_heart: {
+    ar: { title: "قلب التحالف", text: "قلب التحالف" },
+    en: { title: "Alliance Heart Channel", text: "Alliance Heart Channel" },
+    ru: { title: "Канал Сердце альянса", text: "Канал Сердце альянса" }
+  }
+};

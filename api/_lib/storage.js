@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_CONFIG, DEFAULT_USERS } from "./defaultConfig.js";
+import { DEFAULT_CHANNEL_TRANSLATIONS, DEFAULT_SECTION_TRANSLATIONS } from "./defaultTranslations.js";
 import {
   canInviteUsers,
   canManageSection,
   canManageSupervisors,
+  canReviewSections,
   hasFullAccess,
   isPrimaryAdmin,
   isRedHatIdentity,
@@ -68,6 +70,27 @@ function convertLegacyOffsetToSchedule(anchorDateStr, offsetMinutes) {
   return { cycleDay, time: `${hh}:${mm}` };
 }
 
+function normalizePendingEdit(rawEdit) {
+  if (!rawEdit || typeof rawEdit !== "object") return null;
+  const tr = rawEdit.translations && typeof rawEdit.translations === "object" ? rawEdit.translations : {};
+  const lang = ["ar", "en", "ru"].includes(rawEdit.sourceLang) ? rawEdit.sourceLang : "ar";
+  return {
+    taskName: String(rawEdit.taskName || ""),
+    text: String(rawEdit.text || ""),
+    sourceLang: lang,
+    autoTranslate: rawEdit.autoTranslate !== false,
+    needsTranslation: Boolean(rawEdit.needsTranslation),
+    translations: {
+      ar: { title: String(tr.ar?.title || ""), text: String(tr.ar?.text || "") },
+      en: { title: String(tr.en?.title || ""), text: String(tr.en?.text || "") },
+      ru: { title: String(tr.ru?.title || ""), text: String(tr.ru?.text || "") }
+    },
+    editedBy: String(rawEdit.editedBy || ""),
+    editedByName: String(rawEdit.editedByName || ""),
+    editedAt: String(rawEdit.editedAt || "")
+  };
+}
+
 function migrateMessage(rawMsg, defaultMsg, sectionColor, anchorDateStr, isGollion = false) {
   const msg = { ...(defaultMsg || {}), ...(rawMsg || {}) };
 
@@ -110,6 +133,17 @@ function migrateMessage(rawMsg, defaultMsg, sectionColor, anchorDateStr, isGolli
     (/[\u0600-\u06FF]/.test(sample) ? "ar" : /[\u0400-\u04FF]/.test(sample) ? "ru" : "en");
 
   msg.sourceLang = detectedLang;
+  msg.autoTranslate =
+    rawMsg?.autoTranslate !== undefined ? rawMsg.autoTranslate !== false : defaultMsg?.autoTranslate !== false;
+  msg.reviewStatus = ["approved", "reviewed", "pending_review", "rejected"].includes(rawMsg?.reviewStatus)
+    ? rawMsg.reviewStatus
+    : defaultMsg?.reviewStatus || "approved";
+  msg.pendingEdit = normalizePendingEdit(rawMsg?.pendingEdit);
+  msg.reviewedBy = typeof rawMsg?.reviewedBy === "string" ? rawMsg.reviewedBy : "";
+  msg.reviewedByName = typeof rawMsg?.reviewedByName === "string" ? rawMsg.reviewedByName : "";
+  msg.reviewedAt = typeof rawMsg?.reviewedAt === "string" ? rawMsg.reviewedAt : "";
+  msg.reviewNote = typeof rawMsg?.reviewNote === "string" ? rawMsg.reviewNote : "";
+
   msg.translations = {
     ar: {
       title: rawTr?.ar?.title || defTr?.ar?.title || (detectedLang === "ar" ? baseTitle : ""),
@@ -197,11 +231,41 @@ export function mergeWithDefaults(raw) {
   for (const key of sectionKeys) {
     const defSec = base.sections[key] || {};
     const curSec = (rawSections && rawSections[key]) || {};
+    const secTitle = curSec.title || curSec.name || defSec.title || defSec.name || "";
+    const secName = curSec.name || curSec.title || defSec.name || defSec.title || "";
+    const secDefTr = defSec.translations || DEFAULT_SECTION_TRANSLATIONS[key] || null;
+    const rawSecTr = curSec.translations || {};
+    const secSrcLang = ["ar", "en", "ru"].includes(curSec.sourceLang)
+      ? curSec.sourceLang
+      : /[\u0600-\u06FF]/.test(secTitle)
+      ? "ar"
+      : /[\u0400-\u04FF]/.test(secTitle)
+      ? "ru"
+      : "en";
+
     mergedSections[key] = {
       ...defSec,
       ...curSec,
       id: curSec.id || defSec.id || key,
       createdBy: curSec.createdBy || defSec.createdBy || "admin",
+      autoTranslate:
+        curSec.autoTranslate !== undefined ? curSec.autoTranslate !== false : defSec.autoTranslate !== false,
+      sourceLang: secSrcLang,
+      needsTranslation: Boolean(curSec.needsTranslation),
+      translations: {
+        ar: {
+          title: rawSecTr?.ar?.title || secDefTr?.ar?.title || (secSrcLang === "ar" ? secTitle : ""),
+          text: rawSecTr?.ar?.text || secDefTr?.ar?.text || (secSrcLang === "ar" ? secName : "")
+        },
+        en: {
+          title: rawSecTr?.en?.title || secDefTr?.en?.title || (secSrcLang === "en" ? secTitle : ""),
+          text: rawSecTr?.en?.text || secDefTr?.en?.text || (secSrcLang === "en" ? secName : "")
+        },
+        ru: {
+          title: rawSecTr?.ru?.title || secDefTr?.ru?.title || (secSrcLang === "ru" ? secTitle : ""),
+          text: rawSecTr?.ru?.text || secDefTr?.ru?.text || (secSrcLang === "ru" ? secName : "")
+        }
+      },
       translationApiKey:
         typeof curSec.translationApiKey === "string"
           ? curSec.translationApiKey
@@ -248,6 +312,14 @@ export function mergeWithDefaults(raw) {
       typeof rawHeart.winTemplate === "string"
         ? rawHeart.winTemplate
         : base.allianceHeart.winTemplate,
+    winAutoTranslate: rawHeart.winAutoTranslate !== false,
+    winReviewStatus: ["approved", "reviewed", "pending_review", "rejected"].includes(rawHeart.winReviewStatus)
+      ? rawHeart.winReviewStatus
+      : "approved",
+    winPendingEdit: normalizePendingEdit(rawHeart.winPendingEdit),
+    winReviewedByName: typeof rawHeart.winReviewedByName === "string" ? rawHeart.winReviewedByName : "",
+    winReviewedAt: typeof rawHeart.winReviewedAt === "string" ? rawHeart.winReviewedAt : "",
+    winReviewNote: typeof rawHeart.winReviewNote === "string" ? rawHeart.winReviewNote : "",
     sourceLang: rawHeart.sourceLang || base.allianceHeart.sourceLang || "ar",
     needsTranslation: Boolean(rawHeart.needsTranslation),
     translations: rawHeart.translations || base.allianceHeart.translations,
@@ -259,6 +331,19 @@ export function mergeWithDefaults(raw) {
       typeof rawHeart.emptyAlertTemplate === "string"
         ? rawHeart.emptyAlertTemplate
         : base.allianceHeart.emptyAlertTemplate,
+    emptyAlertAutoTranslate: rawHeart.emptyAlertAutoTranslate !== false,
+    emptyAlertReviewStatus: ["approved", "reviewed", "pending_review", "rejected"].includes(
+      rawHeart.emptyAlertReviewStatus
+    )
+      ? rawHeart.emptyAlertReviewStatus
+      : "approved",
+    emptyAlertPendingEdit: normalizePendingEdit(rawHeart.emptyAlertPendingEdit),
+    emptyAlertReviewedByName:
+      typeof rawHeart.emptyAlertReviewedByName === "string" ? rawHeart.emptyAlertReviewedByName : "",
+    emptyAlertReviewedAt:
+      typeof rawHeart.emptyAlertReviewedAt === "string" ? rawHeart.emptyAlertReviewedAt : "",
+    emptyAlertReviewNote:
+      typeof rawHeart.emptyAlertReviewNote === "string" ? rawHeart.emptyAlertReviewNote : "",
     emptyAlertSourceLang: rawHeart.emptyAlertSourceLang || base.allianceHeart.emptyAlertSourceLang || "ar",
     emptyAlertNeedsTranslation: Boolean(rawHeart.emptyAlertNeedsTranslation),
     emptyAlertTranslations:
@@ -281,6 +366,49 @@ export function mergeWithDefaults(raw) {
     migrateMessage(m, defaultWeeklyById[m.id], mergedSections[m.channel]?.color, anchorDateStr, false)
   );
 
+  const rawChannels = Array.isArray(raw.channels) ? raw.channels : base.channels;
+  const normalizedChannels = rawChannels
+    .filter((ch) => ch && typeof ch === "object")
+    .map((ch) => {
+      const defCh = (base.channels || []).find((c) => c.id === ch.id);
+      const defChTr = DEFAULT_CHANNEL_TRANSLATIONS[ch.id] || defCh?.translations || null;
+      const autoTr = ch.autoTranslate !== false;
+      const incomingTr = ch.translations && typeof ch.translations === "object" ? ch.translations : null;
+      const nameChangedFromDefault =
+        defCh && typeof ch.name === "string" && ch.name.trim() && ch.name.trim() !== defCh.name.trim();
+      const translations =
+        incomingTr && (incomingTr.ar?.text || incomingTr.en?.text || incomingTr.ru?.text)
+          ? {
+              ar: { title: incomingTr.ar?.title || ch.name || "", text: incomingTr.ar?.text || ch.name || "" },
+              en: { title: incomingTr.en?.title || "", text: incomingTr.en?.text || "" },
+              ru: { title: incomingTr.ru?.title || "", text: incomingTr.ru?.text || "" }
+            }
+          : !nameChangedFromDefault && defChTr
+          ? clone(defChTr)
+          : undefined;
+      return {
+        ...ch,
+        autoTranslate: autoTr,
+        sourceLang: ["ar", "en", "ru"].includes(ch.sourceLang) ? ch.sourceLang : "ar",
+        needsTranslation:
+          typeof ch.needsTranslation === "boolean"
+            ? ch.needsTranslation
+            : autoTr && (!translations || !translations.en?.text || !translations.ru?.text),
+        ...(translations ? { translations } : {})
+      };
+    });
+
+  const rawDispatchState =
+    raw.reviewDispatchState && typeof raw.reviewDispatchState === "object" ? raw.reviewDispatchState : {};
+  const reviewDispatchState = {
+    firstPendingEventAt:
+      typeof rawDispatchState.firstPendingEventAt === "string" ? rawDispatchState.firstPendingEventAt : null,
+    lastPendingEventAt:
+      typeof rawDispatchState.lastPendingEventAt === "string" ? rawDispatchState.lastPendingEventAt : null,
+    lastDiscordAlertAt:
+      typeof rawDispatchState.lastDiscordAlertAt === "string" ? rawDispatchState.lastDiscordAlertAt : null
+  };
+
   const merged = {
     ...base,
     ...raw,
@@ -297,11 +425,15 @@ export function mergeWithDefaults(raw) {
     gollionAnchorDate: anchorDateStr,
     webhooks: { ...base.webhooks, ...(raw.webhooks || {}) },
     sections: mergedSections,
-    channels: Array.isArray(raw.channels) ? raw.channels : base.channels,
+    channels: normalizedChannels,
     allianceHeart: mergedHeart,
     gollionMessages,
     weeklyMessages,
     sentLog: raw.sentLog && typeof raw.sentLog === "object" ? raw.sentLog : {},
+    reviewAlertChannelId:
+      typeof raw.reviewAlertChannelId === "string" ? raw.reviewAlertChannelId.trim() : "",
+    reviewAlerts: Array.isArray(raw.reviewAlerts) ? raw.reviewAlerts.slice(0, 100) : [],
+    reviewDispatchState,
     auditLog: Array.isArray(raw.auditLog) ? raw.auditLog.slice(0, 250) : [],
     siteSnapshot: raw.siteSnapshot && typeof raw.siteSnapshot === "object" ? raw.siteSnapshot : null
   };
@@ -349,7 +481,13 @@ export function sanitizeUserPublic(u, viewer = null) {
     rank: resolvedRank,
     assignedSections: hideAdminRowDetails ? [] : normSections,
     permissions: hideAdminRowDetails
-      ? { fullAccess: false, canInviteUsers: false, canManageSupervisors: false, canRunCheck: false }
+      ? {
+          fullAccess: false,
+          canInviteUsers: false,
+          canManageSupervisors: false,
+          canRunCheck: false,
+          canManageSectionsReview: false
+        }
       : normPerms,
     enabled: u.enabled !== false,
     createdAt: u.createdAt || null,
@@ -387,6 +525,10 @@ export function sanitizeConfigForClient(config, currentUser = null) {
     };
   }
   safe.sections = nextSections;
+
+  // Review alerts: only visible to section review officers (or admins / fullAccess)
+  safe.reviewAlerts =
+    canReviewSections(currentUser) && Array.isArray(config.reviewAlerts) ? config.reviewAlerts : [];
 
   // STEALTH PRIMARY ADMIN GUARANTEE:
   // Any non-primary-admin viewer (including Secondary Admin "Redhat" & all supervisors)

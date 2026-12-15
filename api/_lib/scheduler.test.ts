@@ -9,16 +9,22 @@ import {
   verifySessionToken
 } from "./auth.js";
 import {
+  buildSectionDiscordFooter,
+  getSectionSupervisorNames,
   isValidDiscordWebhookUrl,
   resolveChannelsForSection,
   resolveEffectiveCardImages,
   sendHeartEmptyAlertToChannel
 } from "./discord.js";
 import {
+  REVIEW_ALERT_BATCH_DELAY_MS,
+  REVIEW_ALERT_REPEAT_INTERVAL_MS,
+  collectPendingReviewItems,
   computeNextSendAt,
   drawRandomHeartWinner,
   enforcePoolWinnerLockOnSave,
   evaluateCronTick,
+  evaluateReviewAlertDispatch,
   formatTime12HourAr,
   getGollionCycleDayInfo,
   getRiyadhParts,
@@ -30,7 +36,13 @@ import {
   resolveHeartWinTranslations
 } from "./scheduler.js";
 import { getCronPing, mergeWithDefaults, sanitizeConfigForClient, saveCronPing } from "./storage.js";
-import { detectLanguage, formatTrilingualDiscordBody, hasCompleteTranslations } from "./translator.js";
+import { canReviewSections, normalizePermissions } from "./rbac.js";
+import {
+  detectLanguage,
+  formatTrilingualDiscordBody,
+  hasCompleteTranslations,
+  resolveSectionTranslations
+} from "./translator.js";
 
 test("getRiyadhParts converts timestamp exclusively to Asia/Riyadh (UTC+3) and 12h formatting", () => {
   const d = new Date("2026-12-09T03:00:00Z"); // 06:00 Riyadh (Wednesday)
@@ -468,5 +480,406 @@ test("Standalone channels (empty sectionId) are excluded from section broadcasts
   assert.equal(resNoChannel.ok, false);
   assert.equal(resNoChannel.skipped, true);
 });
+
+test("canReviewSections grants access to admins, fullAccess, and explicit canManageSectionsReview officers only", () => {
+  assert.equal(canReviewSections({ id: "admin", role: "admin", enabled: true }), true);
+  assert.equal(canReviewSections({ id: "u_sec", role: "secondary_admin", enabled: true }), true);
+  assert.equal(
+    canReviewSections({
+      id: "u_full",
+      role: "member",
+      enabled: true,
+      permissions: normalizePermissions({ fullAccess: true }, "member")
+    }),
+    true
+  );
+  assert.equal(
+    canReviewSections({
+      id: "u_reviewer",
+      role: "member",
+      enabled: true,
+      permissions: normalizePermissions({ canManageSectionsReview: true }, "member")
+    }),
+    true
+  );
+  assert.equal(
+    canReviewSections({
+      id: "u_regular",
+      role: "member",
+      enabled: true,
+      permissions: normalizePermissions({ canRunCheck: true }, "member")
+    }),
+    false
+  );
+  assert.equal(
+    canReviewSections({
+      id: "u_disabled",
+      role: "member",
+      enabled: false,
+      permissions: normalizePermissions({ canManageSectionsReview: true }, "member")
+    }),
+    false
+  );
+});
+
+test("resolveSectionTranslations and formatTrilingualDiscordBody output language-matched section headers without duplicating identical titles", () => {
+  const secTr = resolveSectionTranslations({
+    id: "custom_sec",
+    name: "قسم مخصص",
+    title: "🛡️ قسم مخصص",
+    translations: {
+      ar: { title: "🛡️ قسم مخصص", text: "قسم مخصص" },
+      en: { title: "🛡️ Custom Section", text: "Custom Section" },
+      ru: { title: "🛡️ Особый раздел", text: "Особый раздел" }
+    }
+  });
+
+  const body = formatTrilingualDiscordBody({
+    title: "تذكير المهمة",
+    text: "نص عربي",
+    translations: {
+      ar: { title: "تذكير المهمة", text: "نص عربي" },
+      en: { title: "Task Reminder", text: "English body" },
+      ru: { title: "Напоминание", text: "Русский текст" }
+    },
+    sectionTranslations: secTr
+  });
+
+  assert.equal(
+    body,
+    "🛡️ قسم مخصص\nتذكير المهمة\n\nنص عربي\n\n\n------\n\n🛡️ Custom Section\nTask Reminder\n\nEnglish body\n\n------\n\n🛡️ Особый раздел\nНапоминание\n\nРусский текст"
+  );
+
+  // When section header title equals message title (e.g. Alliance Heart), do not repeat the title twice
+  const dedupedHeartBody = formatTrilingualDiscordBody({
+    title: "❤️ قلب التحالف",
+    text: "مبروك",
+    translations: {
+      ar: { title: "❤️ قلب التحالف", text: "مبروك" },
+      en: { title: "❤️ Alliance Heart", text: "Congrats" },
+      ru: { title: "❤️ Сердце альянса", text: "Поздравляем" }
+    },
+    sectionTranslations: resolveSectionTranslations(DEFAULT_CONFIG.sections.heart)
+  });
+  assert.equal(
+    dedupedHeartBody,
+    "❤️ قلب التحالف\n\nمبروك\n\n\n------\n\n❤️ Alliance Heart\n\nCongrats\n\n------\n\n❤️ Сердце альянса\n\nПоздравляем"
+  );
+});
+
+test("evaluateCronTick skips messages pending initial review and storage preserves review metadata & gates reviewAlerts", () => {
+  const mon0300 = new Date("2026-12-14T03:00:00+03:00");
+  const cfgWithPendingNew = {
+    ...DEFAULT_CONFIG,
+    weeklyMessages: [
+      ...DEFAULT_CONFIG.weeklyMessages,
+      {
+        id: "m_new_pending",
+        taskName: "رسالة جديدة بانتظار المراجعة",
+        enabled: true,
+        days: [1],
+        times: ["03:00"],
+        channel: "siege",
+        text: "محتوى قيد المراجعة",
+        reviewStatus: "pending_review",
+        pendingInitialReview: true
+      }
+    ]
+  };
+  const tickBeforeApproval = evaluateCronTick(cfgWithPendingNew, mon0300);
+  assert.equal(tickBeforeApproval.dueWeekly.some((x) => x.msg.id === "m_new_pending"), false);
+
+  const cfgApproved = {
+    ...cfgWithPendingNew,
+    weeklyMessages: cfgWithPendingNew.weeklyMessages.map((m) =>
+      m.id === "m_new_pending" ? { ...m, reviewStatus: "reviewed", pendingInitialReview: false } : m
+    )
+  };
+  const tickAfterApproval = evaluateCronTick(cfgApproved, mon0300);
+  assert.equal(tickAfterApproval.dueWeekly.some((x) => x.msg.id === "m_new_pending"), true);
+
+  const merged = mergeWithDefaults({
+    sections: {
+      ...DEFAULT_CONFIG.sections,
+      arcadia: {
+        ...DEFAULT_CONFIG.sections.arcadia,
+        autoTranslate: false,
+        translations: {
+          ar: { title: "عربي يدوي", text: "عربي يدوي" },
+          en: { title: "Manual EN", text: "Manual EN" },
+          ru: { title: "Ручной RU", text: "Ручной RU" }
+        }
+      }
+    },
+    weeklyMessages: [
+      {
+        ...DEFAULT_CONFIG.weeklyMessages[0],
+        autoTranslate: false,
+        reviewStatus: "pending_review",
+        pendingEdit: {
+          taskName: "عنوان معدل",
+          text: "نص معدل",
+          sourceLang: "ar",
+          autoTranslate: false,
+          needsTranslation: false,
+          translations: {
+            ar: { title: "عنوان معدل", text: "نص معدل" },
+            en: { title: "Edited EN", text: "Edited body" },
+            ru: { title: "Изменено RU", text: "Изменённый текст" }
+          },
+          editedBy: "u_sup",
+          editedByName: "مشرف تجريبي",
+          editedAt: "2026-12-15T00:00:00.000Z"
+        }
+      }
+    ],
+    reviewAlerts: [
+      {
+        id: "ra_1",
+        status: "unread",
+        sectionId: "siege",
+        sectionName: "حصار التحالف",
+        taskName: "عنوان معدل",
+        editedByName: "مشرف تجريبي"
+      }
+    ]
+  });
+
+  assert.equal(merged.sections.arcadia.autoTranslate, false);
+  assert.equal(merged.sections.arcadia.translations.en.title, "Manual EN");
+  assert.equal(merged.weeklyMessages[0].autoTranslate, false);
+  assert.equal(merged.weeklyMessages[0].reviewStatus, "pending_review");
+  assert.equal(merged.weeklyMessages[0].pendingEdit?.taskName, "عنوان معدل");
+
+  const reviewerUser = {
+    id: "u_rev",
+    role: "member",
+    username: "reviewer1",
+    name: "مراجع الأقسام",
+    enabled: true,
+    permissions: normalizePermissions({ canManageSectionsReview: true }, "member"),
+    assignedSections: []
+  };
+  const regularUser = {
+    id: "u_reg",
+    role: "member",
+    username: "regular1",
+    name: "مشرف عادي",
+    enabled: true,
+    permissions: normalizePermissions({}, "member"),
+    assignedSections: ["siege"]
+  };
+
+  const reviewerView = sanitizeConfigForClient(merged, reviewerUser);
+  assert.equal(reviewerView.reviewAlerts.length, 1);
+  assert.equal(reviewerView.reviewAlerts[0].id, "ra_1");
+
+  const regularView = sanitizeConfigForClient(merged, regularUser);
+  assert.deepEqual(regularView.reviewAlerts, []);
+});
+
+test("evaluateReviewAlertDispatch batches edits for 5 minutes and repeats reminders every 5 hours until cleared", () => {
+  const t0 = new Date("2026-12-15T10:00:00.000Z");
+  const alertChannel = {
+    id: "ch_review_alerts",
+    name: "تنبيهات-المراجعة",
+    webhook: "https://discord.com/api/webhooks/999/xyz",
+    sectionId: "",
+    taskId: "",
+    enabled: true
+  };
+
+  const baseCfg = {
+    ...DEFAULT_CONFIG,
+    channels: [...DEFAULT_CONFIG.channels, alertChannel],
+    reviewAlertChannelId: "ch_review_alerts",
+    weeklyMessages: [
+      {
+        ...DEFAULT_CONFIG.weeklyMessages[0],
+        reviewStatus: "pending_review",
+        pendingEdit: {
+          taskName: "تعديل أول",
+          text: "نص معدل",
+          editedBy: "u1",
+          editedByName: "مشرف ١",
+          editedAt: t0.toISOString()
+        }
+      },
+      ...DEFAULT_CONFIG.weeklyMessages.slice(1)
+    ],
+    reviewDispatchState: {
+      firstPendingEventAt: t0.toISOString(),
+      lastPendingEventAt: t0.toISOString(),
+      lastDiscordAlertAt: null
+    }
+  };
+
+  assert.equal(collectPendingReviewItems(baseCfg).length, 1);
+
+  // At 4m 59s -> still waiting in 5m batch window
+  const before5m = new Date(t0.getTime() + REVIEW_ALERT_BATCH_DELAY_MS - 1000);
+  const resBefore5m = evaluateReviewAlertDispatch(baseCfg, before5m);
+  assert.equal(resBefore5m.due, false);
+  assert.equal(resBefore5m.reason, "waiting_batch");
+
+  // At 5m 00s -> initial batch due!
+  const at5m = new Date(t0.getTime() + REVIEW_ALERT_BATCH_DELAY_MS);
+  const resAt5m = evaluateReviewAlertDispatch(baseCfg, at5m);
+  assert.equal(resAt5m.due, true);
+  assert.equal(resAt5m.reason, "initial_batch");
+  assert.equal(resAt5m.pendingCount, 1);
+
+  // Burst edit: 2nd message edited 3m later -> resets quiet timer to 3m + 5m = 8m
+  const t3m = new Date(t0.getTime() + 3 * 60 * 1000);
+  const burstCfg = {
+    ...baseCfg,
+    weeklyMessages: [
+      baseCfg.weeklyMessages[0],
+      {
+        ...DEFAULT_CONFIG.weeklyMessages[1],
+        reviewStatus: "pending_review",
+        pendingEdit: {
+          taskName: "تعديل ثاني",
+          text: "نص معدل ثاني",
+          editedBy: "u2",
+          editedByName: "مشرف ٢",
+          editedAt: t3m.toISOString()
+        }
+      },
+      ...DEFAULT_CONFIG.weeklyMessages.slice(2)
+    ],
+    reviewDispatchState: {
+      firstPendingEventAt: t0.toISOString(),
+      lastPendingEventAt: t3m.toISOString(),
+      lastDiscordAlertAt: null
+    }
+  };
+
+  const resBurstAt5m = evaluateReviewAlertDispatch(burstCfg, at5m);
+  assert.equal(resBurstAt5m.due, false);
+  assert.equal(resBurstAt5m.reason, "waiting_batch");
+
+  const at8m = new Date(t3m.getTime() + REVIEW_ALERT_BATCH_DELAY_MS);
+  const resBurstAt8m = evaluateReviewAlertDispatch(burstCfg, at8m);
+  assert.equal(resBurstAt8m.due, true);
+  assert.equal(resBurstAt8m.reason, "initial_batch");
+  assert.equal(resBurstAt8m.pendingCount, 2);
+
+  // After Discord alert sent at 8m -> wait 5h before repeating
+  const afterSentCfg = {
+    ...burstCfg,
+    reviewDispatchState: {
+      ...burstCfg.reviewDispatchState,
+      lastDiscordAlertAt: at8m.toISOString()
+    }
+  };
+
+  const before5h = new Date(at8m.getTime() + REVIEW_ALERT_REPEAT_INTERVAL_MS - 1000);
+  const resBefore5h = evaluateReviewAlertDispatch(afterSentCfg, before5h);
+  assert.equal(resBefore5h.due, false);
+  assert.equal(resBefore5h.reason, "waiting_reminder");
+
+  const at5h = new Date(at8m.getTime() + REVIEW_ALERT_REPEAT_INTERVAL_MS);
+  const resAt5h = evaluateReviewAlertDispatch(afterSentCfg, at5h);
+  assert.equal(resAt5h.due, true);
+  assert.equal(resAt5h.reason, "reminder_5h");
+  assert.equal(resAt5h.pendingCount, 2);
+
+  // Once all pending items are reviewed, state signals reset
+  const clearedCfg = {
+    ...DEFAULT_CONFIG,
+    channels: afterSentCfg.channels,
+    reviewAlertChannelId: "ch_review_alerts",
+    reviewDispatchState: afterSentCfg.reviewDispatchState
+  };
+  const resCleared = evaluateReviewAlertDispatch(clearedCfg, at5h);
+  assert.equal(resCleared.due, false);
+  assert.equal(resCleared.shouldResetState, true);
+});
+
+test("buildSectionDiscordFooter excludes Primary Admin and unassigned fullAccess users and formats multiple supervisors", () => {
+  const cfg = {
+    ...DEFAULT_CONFIG,
+    users: [
+      { id: "admin", role: "admin", name: "الادمن الخفي", username: "admin", enabled: true, assignedSections: ["arcadia"] },
+      {
+        id: "u_sec_unassigned",
+        role: "secondary_admin",
+        name: "Redhat",
+        username: "redhat",
+        enabled: true,
+        assignedSections: []
+      },
+      {
+        id: "u_sup1",
+        role: "member",
+        name: "جيجي خانو",
+        username: "jiji",
+        enabled: true,
+        assignedSections: ["arcadia", "tank"]
+      },
+      {
+        id: "u_sup2",
+        role: "member",
+        name: "Dori",
+        username: "dori",
+        enabled: true,
+        assignedSections: ["arcadia"]
+      },
+      {
+        id: "u_disabled",
+        role: "member",
+        name: "معطل",
+        username: "disabled",
+        enabled: false,
+        assignedSections: ["arcadia"]
+      }
+    ]
+  };
+
+  assert.deepEqual(getSectionSupervisorNames(cfg, "arcadia"), ["جيجي خانو", "Dori"]);
+  assert.equal(buildSectionDiscordFooter(cfg, "arcadia"), "valhalla • جيجي خانو • Dori");
+  assert.equal(buildSectionDiscordFooter(cfg, "tank"), "valhalla • جيجي خانو");
+  assert.equal(buildSectionDiscordFooter(cfg, "siege"), "valhalla");
+  assert.equal(buildSectionDiscordFooter(cfg, "siege", "تحذير"), "valhalla • تحذير");
+});
+
+test("mergeWithDefaults hydrates default channel translations and preserves reviewDispatchState", () => {
+  const merged = mergeWithDefaults({
+    channels: [
+      {
+        id: "ch_arcadia",
+        name: "قناة الغزو الأركادي",
+        webhook: "",
+        sectionId: "arcadia",
+        taskId: "",
+        enabled: true
+      },
+      {
+        id: "ch_custom",
+        name: "قناة مخصصة",
+        webhook: "",
+        sectionId: "siege",
+        taskId: "",
+        enabled: true
+      }
+    ],
+    reviewDispatchState: {
+      firstPendingEventAt: "2026-12-15T01:00:00.000Z",
+      lastPendingEventAt: "2026-12-15T01:02:00.000Z",
+      lastDiscordAlertAt: null
+    }
+  });
+
+  const arcadiaCh = merged.channels.find((c: any) => c.id === "ch_arcadia");
+  assert.equal(arcadiaCh?.translations?.en?.title, "Arcadian Invasion Channel");
+  assert.equal(arcadiaCh?.translations?.ru?.title, "Канал Аркадийского вторжения");
+
+  const customCh = merged.channels.find((c: any) => c.id === "ch_custom");
+  assert.equal(customCh?.needsTranslation, true);
+  assert.equal(merged.reviewDispatchState?.lastPendingEventAt, "2026-12-15T01:02:00.000Z");
+});
+
+
 
 
