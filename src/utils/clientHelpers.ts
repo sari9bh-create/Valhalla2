@@ -262,6 +262,154 @@ export function parseBulkNamesClient(rawText: string, existingPool: string[], de
   return result;
 }
 
+export function detectTextLangClient(text: string): "ar" | "en" | "ru" {
+  const s = String(text || "");
+  if (/[\u0600-\u06FF]/.test(s)) return "ar";
+  if (/[\u0400-\u04FF]/.test(s)) return "ru";
+  return "en";
+}
+
+export function mergeHeartPoolWithWinnerLockClient({
+  rawText,
+  currentPool = [],
+  cycleWinners = [],
+  mode = "append",
+  deduplicate = true
+}: {
+  rawText: string;
+  currentPool: string[];
+  cycleWinners?: string[];
+  mode?: "append" | "replace";
+  deduplicate?: boolean;
+}): { nextPool: string[]; blockedNames: string[]; addedCount: number } {
+  const poolArr = Array.isArray(currentPool) ? currentPool : [];
+  const winnersArr = Array.isArray(cycleWinners) ? cycleWinners : [];
+  const lockActive = poolArr.length > 0 && winnersArr.length > 0;
+  const lockedSet = new Set(
+    lockActive ? winnersArr.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean) : []
+  );
+
+  const candidates = parseBulkNamesClient(rawText, [], deduplicate);
+  const allowed: string[] = [];
+  const blockedNames: string[] = [];
+  const blockedSeen = new Set<string>();
+
+  for (const name of candidates) {
+    const key = String(name || "").trim().toLowerCase();
+    if (lockActive && lockedSet.has(key)) {
+      if (!blockedSeen.has(key)) {
+        blockedSeen.add(key);
+        blockedNames.push(name);
+      }
+      continue;
+    }
+    allowed.push(name);
+  }
+
+  if (mode === "replace") {
+    if (lockActive && allowed.length === 0 && blockedNames.length > 0) {
+      return { nextPool: [...poolArr], blockedNames, addedCount: 0 };
+    }
+    const nextPool = parseBulkNamesClient(allowed.join("\n"), [], deduplicate);
+    return { nextPool, blockedNames, addedCount: nextPool.length };
+  }
+
+  const nextPool = parseBulkNamesClient(allowed.join("\n"), poolArr, deduplicate);
+  return {
+    nextPool,
+    blockedNames,
+    addedCount: Math.max(0, nextPool.length - poolArr.length)
+  };
+}
+
+export function resolveHeartWinTranslationsClient(
+  heart: {
+    winTemplate?: string;
+    sourceLang?: "ar" | "en" | "ru";
+    needsTranslation?: boolean;
+    translations?: TrilingualTranslations;
+  },
+  sectionTitle: string,
+  sampleName = ""
+): TrilingualTranslations {
+  const rawTemplate = String(heart?.winTemplate || "").trim();
+  const srcLang = heart?.sourceLang || detectTextLangClient(rawTemplate);
+  const tr = heart?.translations;
+  const isTranslationsSynced =
+    !heart?.needsTranslation &&
+    Boolean(tr?.[srcLang]?.text) &&
+    String(tr?.[srcLang]?.text || "").trim() === rawTemplate;
+
+  const replaceName = (str: string) =>
+    sampleName ? String(str || "").replace(/\{name\}/g, sampleName) : String(str || "");
+
+  const arTitle = String(tr?.ar?.title || sectionTitle || "❤️ قلب التحالف");
+  const enTitle = String(tr?.en?.title || "❤️ Alliance Heart");
+  const ruTitle = String(tr?.ru?.title || "❤️ Сердце альянса");
+
+  const arRaw =
+    srcLang === "ar"
+      ? rawTemplate || String(tr?.ar?.text || "")
+      : isTranslationsSynced && tr?.ar?.text
+      ? String(tr.ar.text)
+      : rawTemplate;
+  const enRaw =
+    srcLang === "en"
+      ? rawTemplate || String(tr?.en?.text || "")
+      : isTranslationsSynced && tr?.en?.text
+      ? String(tr.en.text)
+      : rawTemplate;
+  const ruRaw =
+    srcLang === "ru"
+      ? rawTemplate || String(tr?.ru?.text || "")
+      : isTranslationsSynced && tr?.ru?.text
+      ? String(tr.ru.text)
+      : rawTemplate;
+
+  return {
+    ar: { title: arTitle, text: replaceName(arRaw) },
+    en: { title: enTitle, text: replaceName(enRaw) },
+    ru: { title: ruTitle, text: replaceName(ruRaw) }
+  };
+}
+
+export function resolveHeartEmptyAlertTranslationsClient(heart: {
+  emptyAlertTitle?: string;
+  emptyAlertTemplate?: string;
+  emptyAlertSourceLang?: "ar" | "en" | "ru";
+  emptyAlertNeedsTranslation?: boolean;
+  emptyAlertTranslations?: TrilingualTranslations;
+}): TrilingualTranslations {
+  const defaultArTitle = "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»";
+  const defaultArText =
+    "انتهت جميع الأسماء من جدول قرعة «قلب التحالف» (0 أسماء متبقية).\nتم ترحيل جميع الفائزين إلى قائمة الفائزين.\nيرجى الدخول إلى لوحة التحكم وإضافة أسماء جديدة لبدء دورة قرعة جديدة.";
+  const rawTitle = String(heart?.emptyAlertTitle || defaultArTitle).trim();
+  const rawTemplate = String(heart?.emptyAlertTemplate || defaultArText).trim();
+  const srcLang =
+    heart?.emptyAlertSourceLang || detectTextLangClient(`${rawTitle}\n${rawTemplate}`);
+  const tr = heart?.emptyAlertTranslations;
+  const isSynced =
+    !heart?.emptyAlertNeedsTranslation &&
+    Boolean(tr?.[srcLang]?.text) &&
+    String(tr?.[srcLang]?.text || "").trim() === rawTemplate &&
+    String(tr?.[srcLang]?.title || "").trim() === rawTitle;
+
+  return {
+    ar: {
+      title: srcLang === "ar" ? rawTitle : isSynced && tr?.ar?.title ? tr.ar.title : rawTitle,
+      text: srcLang === "ar" ? rawTemplate : isSynced && tr?.ar?.text ? tr.ar.text : rawTemplate
+    },
+    en: {
+      title: srcLang === "en" ? rawTitle : isSynced && tr?.en?.title ? tr.en.title : rawTitle,
+      text: srcLang === "en" ? rawTemplate : isSynced && tr?.en?.text ? tr.en.text : rawTemplate
+    },
+    ru: {
+      title: srcLang === "ru" ? rawTitle : isSynced && tr?.ru?.title ? tr.ru.title : rawTitle,
+      text: srcLang === "ru" ? rawTemplate : isSynced && tr?.ru?.text ? tr.ru.text : rawTemplate
+    }
+  };
+}
+
 export function formatMinutesToDurationAr(totalMinutes: number, lang: DashboardLang = "ar"): string {
   const m = Math.max(0, Math.round(totalMinutes));
   const hours = Math.floor(m / 60);
