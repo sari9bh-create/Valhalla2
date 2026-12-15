@@ -16,7 +16,8 @@ export const DEFAULT_USER_PERMISSIONS_CLIENT: UserPermissions = {
   fullAccess: false,
   canInviteUsers: false,
   canManageSupervisors: false,
-  canRunCheck: false
+  canRunCheck: false,
+  canManageSectionsReview: false
 };
 
 export const DEFAULT_BADGE_DISPLAY_CLIENT: BadgeDisplayConfig = {
@@ -36,14 +37,16 @@ export function normalizePermissionsClient(
       fullAccess: true,
       canInviteUsers: true,
       canManageSupervisors: true,
-      canRunCheck: true
+      canRunCheck: true,
+      canManageSectionsReview: true
     };
   }
   return {
     fullAccess: Boolean(raw?.fullAccess),
     canInviteUsers: Boolean(raw?.canInviteUsers),
     canManageSupervisors: Boolean(raw?.canManageSupervisors),
-    canRunCheck: Boolean(raw?.canRunCheck)
+    canRunCheck: Boolean(raw?.canRunCheck),
+    canManageSectionsReview: Boolean(raw?.canManageSectionsReview)
   };
 }
 
@@ -125,6 +128,12 @@ export function canRunCheckClient(user?: UserPublic | null): boolean {
     canManageSupervisorsClient(user) ||
     normalizeAssignedSectionsClient(user.assignedSections).length > 0;
   return isSupervisorUser && Boolean(user.permissions?.canRunCheck);
+}
+
+export function canReviewSectionsClient(user?: UserPublic | null): boolean {
+  if (!user || user.enabled === false) return false;
+  if (hasFullAccessClient(user)) return true;
+  return Boolean(user.permissions?.canManageSectionsReview);
 }
 
 export function canManageSectionClient(
@@ -283,7 +292,7 @@ export function normalizeMemberRankClient(
   const perms = normalizePermissionsClient(permissions, "member");
   const secCount = normalizeAssignedSectionsClient(assignedSections).length;
   if (perms.fullAccess) return "crown";
-  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) return "star";
+  if (perms.canManageSupervisors || perms.canInviteUsers || perms.canManageSectionsReview || secCount >= 3) return "star";
   if (secCount >= 1) return "flower";
   return "award";
 }
@@ -366,6 +375,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
   let score = secCount * 10;
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
+  if (perms.canManageSectionsReview) score += 60;
   if (perms.canInviteUsers) score += 40;
   if (perms.canRunCheck) score += 20;
 
@@ -380,7 +390,7 @@ export function getMemberPrivilegeMetaClient(user?: UserPublic | null): MemberPr
       tierLabel: { ar: "إدارة", en: "Manager", ru: "Управляющий" }
     };
   }
-  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
+  if (perms.canManageSupervisors || perms.canInviteUsers || perms.canManageSectionsReview || secCount >= 3) {
     const colorHex = customColor || "#10B981";
     return {
       score,
