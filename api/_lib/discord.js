@@ -69,6 +69,7 @@ export function resolveEffectiveCardImages(item, section) {
 }
 
 export function resolveChannelsForSection(config, sectionId, taskId = "") {
+  if (!sectionId) return [];
   const channels = Array.isArray(config?.channels) ? config.channels : [];
   return channels.filter((ch) => {
     if (!ch || !ch.enabled) return false;
@@ -244,6 +245,49 @@ export async function dispatchMessageToChannels(
     partialOk: anySuccess,
     results,
     error: errors.length > 0 ? errors.join(" | ") : undefined
+  };
+}
+
+export async function sendHeartEmptyAlertToChannel(
+  config,
+  {
+    heart,
+    heartSection,
+    heartImgs,
+    alertTranslations
+  }
+) {
+  const alertChannelId = String(heart?.emptyAlertChannelId || "").trim();
+  const targetChannel = alertChannelId
+    ? (config?.channels || []).find((ch) => ch && ch.id === alertChannelId && ch.enabled)
+    : null;
+
+  if (!targetChannel) {
+    return {
+      ok: false,
+      skipped: true,
+      error: "لم يتم اختيار قناة مفعّلة لتنبيه نفاد أسماء قلب التحالف (لن يتم الإرسال لباقي قنوات القسم)."
+    };
+  }
+
+  const res = await sendDiscordEmbed({
+    webhookUrl: targetChannel.webhook,
+    title: heartSection?.title || heartSection?.name || "❤️ قلب التحالف",
+    description: formatTrilingualDiscordBody({
+      title: alertTranslations?.ar?.title,
+      text: alertTranslations?.ar?.text,
+      translations: alertTranslations
+    }),
+    color: heartSection?.color ?? 0xFF4D6D,
+    thumbnail: heartImgs?.thumbnail || "",
+    image: heartImgs?.image || "",
+    footerText: "إدارة تنبيهات Valhalla"
+  });
+
+  return {
+    ...res,
+    channelId: targetChannel.id,
+    channelName: targetChannel.name
   };
 }
 

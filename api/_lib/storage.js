@@ -232,13 +232,41 @@ export function mergeWithDefaults(raw) {
     ...rawHeart,
     cycleDay: heartCycleDay,
     drawTime: heartDrawTime,
+    emptyAlertChannelId:
+      typeof rawHeart.emptyAlertChannelId === "string"
+        ? rawHeart.emptyAlertChannelId.trim()
+        : base.allianceHeart.emptyAlertChannelId,
     pool: Array.isArray(rawHeart.pool) ? rawHeart.pool : base.allianceHeart.pool,
     winners: Array.isArray(rawHeart.winners) ? rawHeart.winners : base.allianceHeart.winners,
+    cycleWinners: Array.isArray(rawHeart.cycleWinners)
+      ? rawHeart.cycleWinners.map((x) => String(x || "").trim()).filter(Boolean)
+      : [],
     defaultThumbnail: typeof rawHeart.defaultThumbnail === "string" ? rawHeart.defaultThumbnail : "",
     defaultImage: typeof rawHeart.defaultImage === "string" ? rawHeart.defaultImage : "",
     defaultImagesConfirmed: Boolean(rawHeart.defaultImagesConfirmed),
-    translations: rawHeart.translations || base.allianceHeart.translations
+    winTemplate:
+      typeof rawHeart.winTemplate === "string"
+        ? rawHeart.winTemplate
+        : base.allianceHeart.winTemplate,
+    sourceLang: rawHeart.sourceLang || base.allianceHeart.sourceLang || "ar",
+    needsTranslation: Boolean(rawHeart.needsTranslation),
+    translations: rawHeart.translations || base.allianceHeart.translations,
+    emptyAlertTitle:
+      typeof rawHeart.emptyAlertTitle === "string"
+        ? rawHeart.emptyAlertTitle
+        : base.allianceHeart.emptyAlertTitle,
+    emptyAlertTemplate:
+      typeof rawHeart.emptyAlertTemplate === "string"
+        ? rawHeart.emptyAlertTemplate
+        : base.allianceHeart.emptyAlertTemplate,
+    emptyAlertSourceLang: rawHeart.emptyAlertSourceLang || base.allianceHeart.emptyAlertSourceLang || "ar",
+    emptyAlertNeedsTranslation: Boolean(rawHeart.emptyAlertNeedsTranslation),
+    emptyAlertTranslations:
+      rawHeart.emptyAlertTranslations || base.allianceHeart.emptyAlertTranslations
   };
+  if (mergedHeart.pool.length === 0 && mergedHeart.cycleWinners.length > 0) {
+    mergedHeart.cycleWinners = [];
+  }
   delete mergedHeart.offsetFromGollionStart;
 
   const defaultGollionById = Object.fromEntries(base.gollionMessages.map((m) => [m.id, m]));

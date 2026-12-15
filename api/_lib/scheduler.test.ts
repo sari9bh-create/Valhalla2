@@ -11,17 +11,23 @@ import {
 import {
   isValidDiscordWebhookUrl,
   resolveChannelsForSection,
-  resolveEffectiveCardImages
+  resolveEffectiveCardImages,
+  sendHeartEmptyAlertToChannel
 } from "./discord.js";
 import {
   computeNextSendAt,
   drawRandomHeartWinner,
+  enforcePoolWinnerLockOnSave,
   evaluateCronTick,
   formatTime12HourAr,
   getGollionCycleDayInfo,
   getRiyadhParts,
+  mergeHeartPoolWithWinnerLock,
   parseBulkNames,
-  reorderSentMessages
+  recordHeartDrawTransition,
+  reorderSentMessages,
+  resolveHeartEmptyAlertTranslations,
+  resolveHeartWinTranslations
 } from "./scheduler.js";
 import { getCronPing, mergeWithDefaults, sanitizeConfigForClient, saveCronPing } from "./storage.js";
 import { detectLanguage, formatTrilingualDiscordBody, hasCompleteTranslations } from "./translator.js";
@@ -346,4 +352,121 @@ test("saveCronPing and getCronPing persist external and manual diagnostics clean
   const loaded = await getCronPing();
   assert.deepEqual(loaded, samplePing);
 });
+
+test("Alliance Heart transfers winner to winners list, blocks re-adding until pool is 0, and unlocks after last name", () => {
+  const startHeart = {
+    ...DEFAULT_CONFIG.allianceHeart,
+    pool: ["أحمد", "سارة"],
+    winners: [],
+    cycleWinners: []
+  };
+
+  // Draw 1st winner ("أحمد")
+  const afterDraw1 = recordHeartDrawTransition(
+    startHeart,
+    "أحمد",
+    { id: "w1", name: "أحمد", drawnAt: "2026-12-14T10:00:00.000Z", cycleIndex: null, manual: true },
+    new Date("2026-12-14T10:00:00.000Z")
+  );
+  assert.deepEqual(afterDraw1.pool, ["سارة"]);
+  assert.equal(afterDraw1.winners.length, 1);
+  assert.equal(afterDraw1.winners[0].name, "أحمد");
+  assert.deepEqual(afterDraw1.cycleWinners, ["أحمد"]);
+  assert.equal(afterDraw1.emptyCycleStartedAt, null);
+
+  // Supervisor tries to re-add "أحمد" + new "خالد" while "سارة" is still in pool
+  const mergedWhileActive = mergeHeartPoolWithWinnerLock({
+    rawText: "أحمد\nخالد",
+    currentPool: afterDraw1.pool,
+    cycleWinners: afterDraw1.cycleWinners,
+    mode: "append"
+  });
+  assert.deepEqual(mergedWhileActive.blockedNames, ["أحمد"]);
+  assert.deepEqual(mergedWhileActive.nextPool, ["سارة", "خالد"]);
+
+  // Server-side save guard also strips "أحمد" if forced
+  const guardedSave = enforcePoolWinnerLockOnSave(
+    ["سارة", "أحمد"],
+    afterDraw1.pool,
+    afterDraw1.cycleWinners
+  );
+  assert.deepEqual(guardedSave, ["سارة"]);
+
+  // Draw last remaining name ("سارة") -> pool hits 0, cycleWinners unlocks
+  const afterDrawLast = recordHeartDrawTransition(
+    afterDraw1,
+    "سارة",
+    { id: "w2", name: "سارة", drawnAt: "2026-12-14T10:05:00.000Z", cycleIndex: null, manual: true },
+    new Date("2026-12-14T10:05:00.000Z")
+  );
+  assert.deepEqual(afterDrawLast.pool, []);
+  assert.equal(afterDrawLast.winners.length, 2);
+  assert.deepEqual(afterDrawLast.cycleWinners, []);
+  assert.ok(afterDrawLast.emptyCycleStartedAt);
+
+  // Now previously drawn "أحمد" and "سارة" CAN be added back cleanly for a new round
+  const newRoundMerge = mergeHeartPoolWithWinnerLock({
+    rawText: "أحمد\nسارة",
+    currentPool: afterDrawLast.pool,
+    cycleWinners: afterDrawLast.cycleWinners,
+    mode: "append"
+  });
+  assert.deepEqual(newRoundMerge.blockedNames, []);
+  assert.deepEqual(newRoundMerge.nextPool, ["أحمد", "سارة"]);
+});
+
+test("Edited Alliance Heart winTemplate and emptyAlertTemplate take precedence over stale default translations", () => {
+  const editedHeart = {
+    ...DEFAULT_CONFIG.allianceHeart,
+    winTemplate: "مبروك يا {name} فزت بقلب التحالف الجديد!",
+    sourceLang: "ar",
+    needsTranslation: true
+  };
+  const resolvedWin = resolveHeartWinTranslations(editedHeart, DEFAULT_CONFIG.sections.heart, "فهد");
+  assert.equal(resolvedWin.ar.text, "مبروك يا فهد فزت بقلب التحالف الجديد!");
+  assert.equal(resolvedWin.en.text, "مبروك يا فهد فزت بقلب التحالف الجديد!");
+
+  const editedAlert = {
+    ...DEFAULT_CONFIG.allianceHeart,
+    emptyAlertTitle: "تنبيه خاص للادارة",
+    emptyAlertTemplate: "يرجى تعبئة قائمة قلب التحالف فوراً.",
+    emptyAlertSourceLang: "ar",
+    emptyAlertNeedsTranslation: true
+  };
+  const resolvedAlert = resolveHeartEmptyAlertTranslations(editedAlert);
+  assert.equal(resolvedAlert.ar.title, "تنبيه خاص للادارة");
+  assert.equal(resolvedAlert.ar.text, "يرجى تعبئة قائمة قلب التحالف فوراً.");
+});
+
+test("Standalone channels (empty sectionId) are excluded from section broadcasts and empty-pool alert never broadcasts to heart channels", async () => {
+  const cfgWithStandalone = {
+    ...DEFAULT_CONFIG,
+    channels: [
+      ...DEFAULT_CONFIG.channels,
+      {
+        id: "ch_standalone_admin",
+        name: "تنبيهات-الإدارة",
+        webhook: "https://discord.com/api/webhooks/123456/abcdef",
+        sectionId: "",
+        taskId: "",
+        enabled: true
+      }
+    ]
+  };
+
+  assert.deepEqual(resolveChannelsForSection(cfgWithStandalone, ""), []);
+  const heartChannels = resolveChannelsForSection(cfgWithStandalone, "heart");
+  assert.equal(heartChannels.some((c: { id: string }) => c.id === "ch_standalone_admin"), false);
+
+  // When emptyAlertChannelId is empty, sendHeartEmptyAlertToChannel skips rather than broadcasting to heart section channels
+  const resNoChannel = await sendHeartEmptyAlertToChannel(cfgWithStandalone, {
+    heart: { ...cfgWithStandalone.allianceHeart, emptyAlertChannelId: "" },
+    heartSection: cfgWithStandalone.sections.heart,
+    heartImgs: { thumbnail: "", image: "" },
+    alertTranslations: resolveHeartEmptyAlertTranslations(cfgWithStandalone.allianceHeart)
+  });
+  assert.equal(resNoChannel.ok, false);
+  assert.equal(resNoChannel.skipped, true);
+});
+
 

@@ -167,7 +167,10 @@ export function drawRandomHeartWinner(pool, randomFn = Math.random) {
   }
   const index = Math.min(pool.length - 1, Math.max(0, Math.floor(randomFn() * pool.length)));
   const winner = pool[index];
-  const remainingPool = pool.filter((_, idx) => idx !== index);
+  const winnerKey = String(winner || "").trim().toLowerCase();
+  const remainingPool = pool.filter(
+    (name, idx) => idx !== index && String(name || "").trim().toLowerCase() !== winnerKey
+  );
   return { winner, remainingPool };
 }
 
@@ -191,6 +194,169 @@ export function parseBulkNames(rawText, existingPool = [], { deduplicate = true 
     }
   }
   return result;
+}
+
+export function mergeHeartPoolWithWinnerLock({
+  rawText,
+  currentPool = [],
+  cycleWinners = [],
+  mode = "append",
+  deduplicate = true
+}) {
+  const poolArr = Array.isArray(currentPool) ? currentPool : [];
+  const winnersArr = Array.isArray(cycleWinners) ? cycleWinners : [];
+  const lockActive = poolArr.length > 0 && winnersArr.length > 0;
+  const lockedSet = new Set(
+    lockActive ? winnersArr.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean) : []
+  );
+
+  const candidates = parseBulkNames(rawText, [], { deduplicate });
+  const allowed = [];
+  const blockedNames = [];
+  const blockedSeen = new Set();
+
+  for (const name of candidates) {
+    const key = String(name || "").trim().toLowerCase();
+    if (lockActive && lockedSet.has(key)) {
+      if (!blockedSeen.has(key)) {
+        blockedSeen.add(key);
+        blockedNames.push(name);
+      }
+      continue;
+    }
+    allowed.push(name);
+  }
+
+  if (mode === "replace") {
+    if (lockActive && allowed.length === 0 && blockedNames.length > 0) {
+      return { nextPool: [...poolArr], blockedNames, addedCount: 0 };
+    }
+    const nextPool = parseBulkNames(allowed.join("\n"), [], { deduplicate });
+    return { nextPool, blockedNames, addedCount: nextPool.length };
+  }
+
+  const nextPool = parseBulkNames(allowed.join("\n"), poolArr, { deduplicate });
+  return {
+    nextPool,
+    blockedNames,
+    addedCount: Math.max(0, nextPool.length - poolArr.length)
+  };
+}
+
+export function enforcePoolWinnerLockOnSave(newPool = [], oldPool = [], cycleWinners = []) {
+  const nextArr = Array.isArray(newPool) ? newPool.map((x) => String(x || "").trim()).filter(Boolean) : [];
+  const prevArr = Array.isArray(oldPool) ? oldPool : [];
+  const winnersArr = Array.isArray(cycleWinners) ? cycleWinners : [];
+
+  if (prevArr.length === 0 || winnersArr.length === 0) {
+    return nextArr;
+  }
+
+  const lockedSet = new Set(winnersArr.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
+  return nextArr.filter((name) => !lockedSet.has(name.toLowerCase()));
+}
+
+export function recordHeartDrawTransition(heart, winnerName, winnerRecord, now = new Date()) {
+  const pool = Array.isArray(heart?.pool) ? heart.pool : [];
+  const winnerKey = String(winnerName || "").trim().toLowerCase();
+  const remainingPool = pool.filter((n) => String(n || "").trim().toLowerCase() !== winnerKey);
+
+  const prevCycleWinners = Array.isArray(heart?.cycleWinners) ? heart.cycleWinners : [];
+  const cycleSet = new Set(prevCycleWinners.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean));
+  const mergedCycleWinners = [...prevCycleWinners];
+  if (winnerName && !cycleSet.has(winnerKey)) {
+    mergedCycleWinners.push(winnerName);
+  }
+
+  // Unlock all winners once the entire pool is exhausted (0 names left)
+  const nextCycleWinners = remainingPool.length === 0 ? [] : mergedCycleWinners;
+
+  return {
+    ...heart,
+    pool: remainingPool,
+    winners: [winnerRecord, ...(Array.isArray(heart?.winners) ? heart.winners : [])].slice(0, 500),
+    cycleWinners: nextCycleWinners,
+    emptyCycleStartedAt: remainingPool.length === 0 ? now.toISOString() : null
+  };
+}
+
+function detectTextLanguage(text) {
+  const s = String(text || "");
+  if (/[\u0600-\u06FF]/.test(s)) return "ar";
+  if (/[\u0400-\u04FF]/.test(s)) return "ru";
+  return "en";
+}
+
+export function resolveHeartWinTranslations(heart, heartSection, winnerName = "") {
+  const rawTemplate = String(heart?.winTemplate || "").trim();
+  const srcLang = heart?.sourceLang || detectTextLanguage(rawTemplate);
+  const tr = heart?.translations || {};
+  const isTranslationsSynced =
+    !heart?.needsTranslation &&
+    Boolean(tr[srcLang]?.text) &&
+    String(tr[srcLang].text).trim() === rawTemplate;
+
+  const replaceName = (str) =>
+    winnerName ? String(str || "").replace(/\{name\}/g, winnerName) : String(str || "");
+
+  const arTitle = String(tr.ar?.title || heartSection?.title || heartSection?.name || "❤️ قلب التحالف");
+  const enTitle = String(tr.en?.title || "❤️ Alliance Heart");
+  const ruTitle = String(tr.ru?.title || "❤️ Сердце альянса");
+
+  const arRaw =
+    srcLang === "ar"
+      ? rawTemplate || String(tr.ar?.text || "")
+      : isTranslationsSynced && tr.ar?.text
+      ? String(tr.ar.text)
+      : rawTemplate;
+  const enRaw =
+    srcLang === "en"
+      ? rawTemplate || String(tr.en?.text || "")
+      : isTranslationsSynced && tr.en?.text
+      ? String(tr.en.text)
+      : rawTemplate;
+  const ruRaw =
+    srcLang === "ru"
+      ? rawTemplate || String(tr.ru?.text || "")
+      : isTranslationsSynced && tr.ru?.text
+      ? String(tr.ru.text)
+      : rawTemplate;
+
+  return {
+    ar: { title: arTitle, text: replaceName(arRaw) },
+    en: { title: enTitle, text: replaceName(enRaw) },
+    ru: { title: ruTitle, text: replaceName(ruRaw) }
+  };
+}
+
+export function resolveHeartEmptyAlertTranslations(heart) {
+  const defaultArTitle = "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»";
+  const defaultArText =
+    "انتهت جميع الأسماء من جدول قرعة «قلب التحالف» (0 أسماء متبقية).\nتم ترحيل جميع الفائزين إلى قائمة الفائزين.\nيرجى الدخول إلى لوحة التحكم وإضافة أسماء جديدة لبدء دورة قرعة جديدة.";
+  const rawTitle = String(heart?.emptyAlertTitle || defaultArTitle).trim();
+  const rawTemplate = String(heart?.emptyAlertTemplate || defaultArText).trim();
+  const srcLang = heart?.emptyAlertSourceLang || detectTextLanguage(`${rawTitle}\n${rawTemplate}`);
+  const tr = heart?.emptyAlertTranslations || {};
+  const isSynced =
+    !heart?.emptyAlertNeedsTranslation &&
+    Boolean(tr[srcLang]?.text) &&
+    String(tr[srcLang].text).trim() === rawTemplate &&
+    String(tr[srcLang]?.title || "").trim() === rawTitle;
+
+  return {
+    ar: {
+      title: srcLang === "ar" ? rawTitle : isSynced && tr.ar?.title ? tr.ar.title : rawTitle,
+      text: srcLang === "ar" ? rawTemplate : isSynced && tr.ar?.text ? tr.ar.text : rawTemplate
+    },
+    en: {
+      title: srcLang === "en" ? rawTitle : isSynced && tr.en?.title ? tr.en.title : rawTitle,
+      text: srcLang === "en" ? rawTemplate : isSynced && tr.en?.text ? tr.en.text : rawTemplate
+    },
+    ru: {
+      title: srcLang === "ru" ? rawTitle : isSynced && tr.ru?.title ? tr.ru.title : rawTitle,
+      text: srcLang === "ru" ? rawTemplate : isSynced && tr.ru?.text ? tr.ru.text : rawTemplate
+    }
+  };
 }
 
 export function isSectionEnabled(config, sectionId) {

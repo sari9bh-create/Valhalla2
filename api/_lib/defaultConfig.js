@@ -1,4 +1,8 @@
-import { buildDefaultTranslationsForMessage, HEART_TEMPLATE_TRANSLATIONS } from "./defaultTranslations.js";
+import {
+  buildDefaultTranslationsForMessage,
+  HEART_EMPTY_ALERT_TRANSLATIONS,
+  HEART_TEMPLATE_TRANSLATIONS
+} from "./defaultTranslations.js";
 
 export const DEFAULT_WEBHOOKS = {
   arcadia: "https://discord.com/api/webhooks/1578859974279438386/ANS0YfahkdTvl8JQof7owc5ymmHbTUzmmh_YsAtBj4kV864aPR-W3TrbjQSd0e3iQK5j",
@@ -181,9 +185,10 @@ export const DEFAULT_HEART_CONFIG = {
   cycleDay: 1,
   drawTime: "20:50",
   emptyAlertIntervalMinutes: 300,
-  emptyAlertChannelId: "ch_heart",
+  emptyAlertChannelId: "",
   pool: [],
   winners: [],
+  cycleWinners: [],
   lastDrawCycle: null,
   emptyCycleStartedAt: null,
   lastEmptyAlertAt: null,
@@ -193,7 +198,14 @@ export const DEFAULT_HEART_CONFIG = {
   defaultImage: "",
   defaultImagesConfirmed: false,
   winTemplate: HEART_TEMPLATE_TRANSLATIONS.ar.text,
-  translations: HEART_TEMPLATE_TRANSLATIONS
+  sourceLang: "ar",
+  needsTranslation: false,
+  translations: HEART_TEMPLATE_TRANSLATIONS,
+  emptyAlertTitle: HEART_EMPTY_ALERT_TRANSLATIONS.ar.title,
+  emptyAlertTemplate: HEART_EMPTY_ALERT_TRANSLATIONS.ar.text,
+  emptyAlertSourceLang: "ar",
+  emptyAlertNeedsTranslation: false,
+  emptyAlertTranslations: HEART_EMPTY_ALERT_TRANSLATIONS
 };
 
 const RAW_GOLLION_MESSAGES = [
