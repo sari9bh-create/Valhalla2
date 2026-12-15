@@ -3,7 +3,12 @@ import { Check, ChevronDown, ChevronUp, Hash, Lock, Plus, Save, Send, Trash2 } f
 import { createTranslator } from "../i18n";
 import { AppConfig, ChannelConfig, DashboardLang } from "../types";
 import { colorNumberToHex } from "../utils/clientHelpers";
-import { canManageSectionClient, getDefaultSectionIcon } from "../utils/permissions";
+import {
+  canManageSectionClient,
+  getDefaultSectionIcon,
+  hasFullAccessClient,
+  isSiteAdminClient
+} from "../utils/permissions";
 import { SectionEmblemIcon } from "./RankAndSectionIcons";
 
 interface ChannelDraft {
@@ -36,6 +41,11 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
     [allSectionsList, config.currentUser]
   );
 
+  const canAddAnyChannel =
+    isSiteAdminClient(config.currentUser) ||
+    hasFullAccessClient(config.currentUser) ||
+    manageableSections.length > 0;
+
   const [name, setName] = useState("");
   const [webhook, setWebhook] = useState("");
   const [sectionId, setSectionId] = useState(() => manageableSections[0]?.id || "");
@@ -47,9 +57,12 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
 
   const effectiveAddSectionId =
-    manageableSections.find((s) => s.id === sectionId)?.id || manageableSections[0]?.id || "";
+    sectionId === ""
+      ? ""
+      : manageableSections.find((s) => s.id === sectionId)?.id || "";
 
   const getTasksForSection = (secId: string) => {
+    if (!secId) return [];
     if (secId === "gollion") {
       return config.gollionMessages.map((m) => ({ id: m.id, name: m.taskName }));
     }
@@ -84,7 +97,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
   const handleAddChannel = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!effectiveAddSectionId) {
+    if (!canAddAnyChannel) {
       setFormError(t("readOnlySectionBanner"));
       return;
     }
@@ -103,8 +116,9 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       name: name.trim(),
       webhook: webhook.trim(),
       sectionId: effectiveAddSectionId,
-      taskId,
-      enabled: true
+      taskId: effectiveAddSectionId ? taskId : "",
+      enabled: true,
+      createdBy: config.currentUser?.id || ""
     };
     onUpdateChannels([newChannel, ...config.channels]);
     setName("");
@@ -126,8 +140,8 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       [ch.id]: {
         name: ch.name,
         webhook: ch.webhook,
-        sectionId: ch.sectionId,
-        taskId: ch.taskId || ""
+        sectionId: ch.sectionId || "",
+        taskId: ch.sectionId ? ch.taskId || "" : ""
       }
     }));
     setEditErrors((prev) => {
@@ -167,15 +181,24 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
       return;
     }
 
+    const cleanSectionId = draft.sectionId || "";
+    const cleanTaskId = cleanSectionId ? draft.taskId : "";
+
     handleUpdateOne(ch.id, {
       name: cleanName,
       webhook: cleanWebhook,
-      sectionId: draft.sectionId,
-      taskId: draft.taskId
+      sectionId: cleanSectionId,
+      taskId: cleanTaskId
     });
     setEditDrafts((prev) => ({
       ...prev,
-      [ch.id]: { ...draft, name: cleanName, webhook: cleanWebhook }
+      [ch.id]: {
+        ...draft,
+        name: cleanName,
+        webhook: cleanWebhook,
+        sectionId: cleanSectionId,
+        taskId: cleanTaskId
+      }
     }));
     setSavedNoticeId(ch.id);
     window.setTimeout(() => {
@@ -187,6 +210,11 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
     onUpdateChannels(config.channels.filter((ch) => ch.id !== id));
     if (expandedId === id) setExpandedId(null);
   };
+
+  const isManagerOfStandalone = (ch: ChannelConfig) =>
+    isSiteAdminClient(config.currentUser) ||
+    hasFullAccessClient(config.currentUser) ||
+    (Boolean(ch.createdBy) && ch.createdBy === config.currentUser?.id);
 
   return (
     <div className="space-y-3 sm:space-y-4">
@@ -201,7 +229,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
           </div>
         </div>
 
-        {manageableSections.length === 0 ? (
+        {!canAddAnyChannel ? (
           <div className="rounded-xl v-warn-box px-3 py-2.5 flex items-center gap-2 text-[12px]">
             <Lock className="w-4 h-4 shrink-0" />
             <span>{t("zeroPermBadge")}</span>
@@ -243,7 +271,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="new-ch-sec" className="block text-[11.5px] v-text-secondary mb-1">
-                  {t("targetSectionLabel")}
+                  {t("targetSectionOptionalLabel")}
                 </label>
                 <select
                   id="new-ch-sec"
@@ -254,6 +282,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                   }}
                   className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
                 >
+                  <option value="">{t("noSectionStandalone")}</option>
                   {manageableSections.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name}
@@ -268,11 +297,14 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                 </label>
                 <select
                   id="new-ch-task"
-                  value={taskId}
+                  disabled={!effectiveAddSectionId}
+                  value={effectiveAddSectionId ? taskId : ""}
                   onChange={(e) => setTaskId(e.target.value)}
-                  className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
+                  className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] disabled:opacity-55"
                 >
-                  <option value="">{t("allSectionTasks")}</option>
+                  <option value="">
+                    {effectiveAddSectionId ? t("allSectionTasks") : t("noSectionBadge")}
+                  </option>
                   {getTasksForSection(effectiveAddSectionId).map((tk) => (
                     <option key={tk.id} value={tk.id}>
                       {tk.name}
@@ -281,6 +313,12 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                 </select>
               </div>
             </div>
+
+            {effectiveAddSectionId === "" && (
+              <div className="rounded-xl v-surface-2 border v-border px-3 py-2 text-[11px] v-text-secondary">
+                {t("standaloneChannelNotice")}
+              </div>
+            )}
 
             {formError && (
               <div className="rounded-lg v-err-box px-3 py-2 text-[11.5px]">{formError}</div>
@@ -316,22 +354,26 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
         ) : (
           <div className="space-y-2">
             {config.channels.map((ch) => {
-              const sec = config.sections[ch.sectionId];
-              const secHex = sec ? colorNumberToHex(sec.color) : "#5865F2";
-              const secIcon = getDefaultSectionIcon(sec || { id: ch.sectionId });
-              const canManageCh = canManageSectionClient(config.currentUser, sec, ch.sectionId);
+              const hasSection = Boolean(ch.sectionId);
+              const sec = hasSection ? config.sections[ch.sectionId] : undefined;
+              const secHex = sec ? colorNumberToHex(sec.color) : "#94A3B8";
+              const secIcon = sec ? getDefaultSectionIcon(sec) : "bell";
+              const canManageCh = hasSection
+                ? canManageSectionClient(config.currentUser, sec, ch.sectionId)
+                : isManagerOfStandalone(ch);
               const isExpanded = expandedId === ch.id;
               const draft = editDrafts[ch.id];
               const effectiveSectionId = draft ? draft.sectionId : ch.sectionId;
               const sectionTasks = getTasksForSection(effectiveSectionId);
-              const specificTask = ch.taskId
-                ? getTasksForSection(ch.sectionId).find((tk) => tk.id === ch.taskId)?.name
-                : null;
+              const specificTask =
+                hasSection && ch.taskId
+                  ? getTasksForSection(ch.sectionId).find((tk) => tk.id === ch.taskId)?.name
+                  : null;
               const hasDraftChanges = Boolean(
                 draft &&
                   (draft.name.trim() !== ch.name ||
                     draft.webhook.trim() !== ch.webhook ||
-                    draft.sectionId !== ch.sectionId ||
+                    (draft.sectionId || "") !== (ch.sectionId || "") ||
                     (draft.taskId || "") !== (ch.taskId || ""))
               );
               const draftErr = editErrors[ch.id];
@@ -364,9 +406,15 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] v-text-muted">
-                        <span style={{ color: secHex, fontWeight: 600 }}>{sec?.name || ch.sectionId}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{specificTask ? specificTask : t("allTasksShort")}</span>
+                        <span style={{ color: secHex, fontWeight: 600 }}>
+                          {sec?.name || (hasSection ? ch.sectionId : t("noSectionBadge"))}
+                        </span>
+                        {hasSection && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{specificTask ? specificTask : t("allTasksShort")}</span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className="font-mono truncate max-w-[175px] sm:max-w-[300px]" dir="ltr">
                           {ch.webhook}
@@ -400,7 +448,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                                     name: draft.name.trim() || ch.name,
                                     webhook: draft.webhook.trim(),
                                     sectionId: draft.sectionId,
-                                    taskId: draft.taskId
+                                    taskId: draft.sectionId ? draft.taskId : ""
                                   }
                                 : ch
                             )
@@ -462,7 +510,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
 
                         <div>
                           <label htmlFor={`ch-sec-${ch.id}`} className="block text-[11px] v-text-secondary mb-1">
-                            {t("targetSectionLabel")}
+                            {t("targetSectionOptionalLabel")}
                           </label>
                           <select
                             id={`ch-sec-${ch.id}`}
@@ -472,6 +520,7 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                             }
                             className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
                           >
+                            <option value="">{t("noSectionStandalone")}</option>
                             {manageableSections.map((s) => (
                               <option key={s.id} value={s.id}>
                                 {s.name}
@@ -486,11 +535,14 @@ export const DiscordChannelsView: React.FC<DiscordChannelsViewProps> = ({
                           </label>
                           <select
                             id={`ch-task-${ch.id}`}
-                            value={draft.taskId}
+                            disabled={!draft.sectionId}
+                            value={draft.sectionId ? draft.taskId : ""}
                             onChange={(e) => updateDraftField(ch.id, { taskId: e.target.value })}
-                            className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px]"
+                            className="w-full min-h-[38px] v-input rounded-lg px-2.5 py-1.5 text-[12px] disabled:opacity-55"
                           >
-                            <option value="">{t("allSectionTasks")}</option>
+                            <option value="">
+                              {draft.sectionId ? t("allSectionTasks") : t("noSectionBadge")}
+                            </option>
                             {sectionTasks.map((tk) => (
                               <option key={tk.id} value={tk.id}>
                                 {tk.name}
