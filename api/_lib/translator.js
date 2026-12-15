@@ -206,10 +206,42 @@ export async function translateTitleAndText({ title, text, sourceLang, apiKey })
   };
 }
 
+export function resolveSectionTranslations(section) {
+  if (!section) return null;
+  const fallbackTitle = String(section.title || section.name || "").trim();
+  const fallbackName = String(section.name || section.title || "").trim();
+  const tr = section.translations || {};
+  return {
+    ar: {
+      title: String(tr.ar?.title || tr.ar?.text || fallbackTitle).trim(),
+      text: String(tr.ar?.text || tr.ar?.title || fallbackName).trim()
+    },
+    en: {
+      title: String(tr.en?.title || tr.en?.text || fallbackTitle).trim(),
+      text: String(tr.en?.text || tr.en?.title || fallbackName).trim()
+    },
+    ru: {
+      title: String(tr.ru?.title || tr.ru?.text || fallbackTitle).trim(),
+      text: String(tr.ru?.text || tr.ru?.title || fallbackName).trim()
+    }
+  };
+}
+
+function formatSingleLangDiscordBlock(langTitle, langText, secTitle = "") {
+  const cleanSec = String(secTitle || "").trim();
+  const cleanTitle = String(langTitle || "").trim();
+  const cleanText = String(langText || "").trim();
+  const includeSec =
+    Boolean(cleanSec) && cleanSec.toLowerCase() !== cleanTitle.toLowerCase();
+  const header = includeSec && cleanTitle ? `${cleanSec}\n${cleanTitle}` : cleanTitle || cleanSec;
+  return header ? `${header}\n\n${cleanText}` : cleanText;
+}
+
 export function formatTrilingualDiscordBody({
   title,
   text,
-  translations
+  translations,
+  sectionTranslations = null
 }) {
   const arTitle = String(translations?.ar?.title || title || "").trim();
   const arText = String(translations?.ar?.text || text || "").trim();
@@ -218,9 +250,19 @@ export function formatTrilingualDiscordBody({
   const ruTitle = String(translations?.ru?.title || arTitle).trim();
   const ruText = String(translations?.ru?.text || arText).trim();
 
-  const arBlock = arTitle ? `${arTitle}\n\n${arText}` : arText;
-  const enBlock = enTitle ? `${enTitle}\n\n${enText}` : enText;
-  const ruBlock = ruTitle ? `${ruTitle}\n\n${ruText}` : ruText;
+  const arSec = sectionTranslations
+    ? String(sectionTranslations?.ar?.title || sectionTranslations?.ar?.text || "").trim()
+    : "";
+  const enSec = sectionTranslations
+    ? String(sectionTranslations?.en?.title || sectionTranslations?.en?.text || "").trim()
+    : "";
+  const ruSec = sectionTranslations
+    ? String(sectionTranslations?.ru?.title || sectionTranslations?.ru?.text || "").trim()
+    : "";
+
+  const arBlock = formatSingleLangDiscordBlock(arTitle, arText, arSec);
+  const enBlock = formatSingleLangDiscordBlock(enTitle, enText, enSec);
+  const ruBlock = formatSingleLangDiscordBlock(ruTitle, ruText, ruSec);
 
   return `${arBlock}\n\n\n------\n\n${enBlock}\n\n------\n\n${ruBlock}`;
 }
