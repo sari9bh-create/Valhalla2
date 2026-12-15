@@ -1,13 +1,16 @@
 import { isRequestAuthorized } from "./_lib/auth.js";
 import { DEFAULT_CONFIG } from "./_lib/defaultConfig.js";
 import {
+  buildSectionDiscordFooter,
   dispatchMessageToChannels,
   resolveEffectiveCardImages,
-  sendHeartEmptyAlertToChannel
+  sendHeartEmptyAlertToChannel,
+  sendReviewRequiredDiscordAlert
 } from "./_lib/discord.js";
 import {
   drawRandomHeartWinner,
   evaluateCronTick,
+  evaluateReviewAlertDispatch,
   recordHeartDrawTransition,
   reorderSentMessages,
   resolveHeartEmptyAlertTranslations,
@@ -41,6 +44,9 @@ function pruneSentLog(sentLog) {
 }
 
 async function resolveTrilingualForDispatch(msg, config) {
+  if (msg?.autoTranslate === false) {
+    return msg.translations || null;
+  }
   if (hasCompleteTranslations(msg)) {
     return msg.translations;
   }
@@ -141,7 +147,7 @@ export default async function handler(req, res) {
         color: msg.color ?? section.color,
         thumbnail: imgs.thumbnail,
         image: imgs.image,
-        footerText: "إدارة تنبيهات Valhalla"
+        footerText: buildSectionDiscordFooter(config, msg.channel)
       });
 
       if (resDispatch.ok || resDispatch.partialOk) {
@@ -180,7 +186,7 @@ export default async function handler(req, res) {
         color: msg.color ?? section.color,
         thumbnail: imgs.thumbnail,
         image: imgs.image,
-        footerText: "إدارة تنبيهات Valhalla"
+        footerText: buildSectionDiscordFooter(config, msg.channel)
       });
 
       if (resDispatch.ok || resDispatch.partialOk) {
@@ -223,7 +229,7 @@ export default async function handler(req, res) {
       if (evaluation.heartAction.type === "draw") {
         const { winner } = drawRandomHeartWinner(nextHeart.pool || []);
         if (winner) {
-          if (nextHeart.needsTranslation && nextHeart.winTemplate) {
+          if (nextHeart.needsTranslation && nextHeart.winAutoTranslate !== false && nextHeart.winTemplate) {
             try {
               const apiKey = resolveTranslationApiKey(config, "heart");
               const tr = await translateTitleAndText({
@@ -254,7 +260,7 @@ export default async function handler(req, res) {
             color: heartSection.color ?? 0xFF4D6D,
             thumbnail: heartImgs.thumbnail,
             image: heartImgs.image,
-            footerText: `إدارة تنبيهات Valhalla · دورة #${evaluation.heartAction.cycleIndex + 1}`
+            footerText: buildSectionDiscordFooter(config, "heart", `دورة #${evaluation.heartAction.cycleIndex + 1}`)
           });
 
           const winnerRecord = {
@@ -288,7 +294,11 @@ export default async function handler(req, res) {
 
           // Immediately notify dedicated Admin-selected channel when the last name finishes!
           if (nextHeart.pool.length === 0 && String(nextHeart.emptyAlertChannelId || "").trim()) {
-            if (nextHeart.emptyAlertNeedsTranslation && nextHeart.emptyAlertTemplate) {
+            if (
+              nextHeart.emptyAlertNeedsTranslation &&
+              nextHeart.emptyAlertAutoTranslate !== false &&
+              nextHeart.emptyAlertTemplate
+            ) {
               try {
                 const apiKey = resolveTranslationApiKey(config, "heart");
                 const trAlert = await translateTitleAndText({
@@ -328,7 +338,11 @@ export default async function handler(req, res) {
           }
         }
       } else if (evaluation.heartAction.type === "empty_alert") {
-        if (nextHeart.emptyAlertNeedsTranslation && nextHeart.emptyAlertTemplate) {
+        if (
+          nextHeart.emptyAlertNeedsTranslation &&
+          nextHeart.emptyAlertAutoTranslate !== false &&
+          nextHeart.emptyAlertTemplate
+        ) {
           try {
             const apiKey = resolveTranslationApiKey(config, "heart");
             const trAlert = await translateTitleAndText({
@@ -434,6 +448,45 @@ export default async function handler(req, res) {
         sentLog: pruneSentLog({ ...(latestConfig.sentLog || {}), ...nextSentLog }),
         allianceHeart: mergedHeart
       });
+    }
+
+    // 4. Batched 5-minute / repeating 5-hour Section Review Discord alerts
+    const reviewDispatchVerdict = evaluateReviewAlertDispatch(finalConfig, now);
+    if (reviewDispatchVerdict.shouldResetState) {
+      finalConfig = await saveConfig({
+        ...finalConfig,
+        reviewDispatchState: {
+          firstPendingEventAt: null,
+          lastPendingEventAt: null,
+          lastDiscordAlertAt: null
+        }
+      });
+    } else if (reviewDispatchVerdict.due) {
+      try {
+        const resRev = await sendReviewRequiredDiscordAlert(finalConfig, {
+          pendingItems: reviewDispatchVerdict.pendingItems,
+          reason: reviewDispatchVerdict.reason
+        });
+        if (resRev?.ok) {
+          const prevRevState = finalConfig.reviewDispatchState || {};
+          finalConfig = await saveConfig({
+            ...finalConfig,
+            reviewDispatchState: {
+              firstPendingEventAt: prevRevState.firstPendingEventAt || now.toISOString(),
+              lastPendingEventAt: prevRevState.lastPendingEventAt || now.toISOString(),
+              lastDiscordAlertAt: now.toISOString()
+            }
+          });
+        }
+        logs.push({
+          type: "review_alert",
+          taskName: "تنبيه مراجعة الرسائل — إدارة الأقسام",
+          ok: Boolean(resRev?.ok),
+          error: resRev?.error || null
+        });
+      } catch {
+        // non-fatal
+      }
     }
 
     const sentCount = logs.filter((l) => l.ok).length;

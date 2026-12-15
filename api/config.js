@@ -13,17 +13,21 @@ import {
 } from "./_lib/auth.js";
 import { DEFAULT_CONFIG } from "./_lib/defaultConfig.js";
 import {
+  buildSectionDiscordFooter,
   dispatchMessageToChannels,
   isValidDiscordWebhookUrl,
   resolveEffectiveCardImages,
   sendDiscordEmbed,
   sendHeartEmptyAlertToChannel,
-  sendPasswordResetEmail
+  sendPasswordResetEmail,
+  sendReviewRequiredDiscordAlert
 } from "./_lib/discord.js";
 import {
+  collectPendingReviewItems,
   computeNextSendAt,
   drawRandomHeartWinner,
   enforcePoolWinnerLockOnSave,
+  evaluateReviewAlertDispatch,
   recordHeartDrawTransition,
   resolveHeartEmptyAlertTranslations,
   resolveHeartWinTranslations
@@ -41,7 +45,12 @@ import {
   saveResetRecord,
   saveSessionRecord
 } from "./_lib/storage.js";
-import { formatTrilingualDiscordBody, hasCompleteTranslations, translateTitleAndText } from "./_lib/translator.js";
+import {
+  formatTrilingualDiscordBody,
+  hasCompleteTranslations,
+  resolveSectionTranslations,
+  translateTitleAndText
+} from "./_lib/translator.js";
 import {
   appendAuditLogEntry,
   canChooseMemberStyle,
@@ -49,6 +58,7 @@ import {
   canInviteUsers,
   canManageSection,
   canManageSupervisors,
+  canReviewSections,
   evaluateSectionDeletePermission,
   hasDuplicateMemberName,
   hasFullAccess,
@@ -96,11 +106,48 @@ async function readBody(req) {
   }
 }
 
+function normalizeTrShape(tr) {
+  return {
+    ar: { title: String(tr?.ar?.title || "").trim(), text: String(tr?.ar?.text || "").trim() },
+    en: { title: String(tr?.en?.title || "").trim(), text: String(tr?.en?.text || "").trim() },
+    ru: { title: String(tr?.ru?.title || "").trim(), text: String(tr?.ru?.text || "").trim() }
+  };
+}
+
+function didTrChange(a, b) {
+  const na = normalizeTrShape(a);
+  const nb = normalizeTrShape(b);
+  return (
+    na.ar.title !== nb.ar.title ||
+    na.ar.text !== nb.ar.text ||
+    na.en.title !== nb.en.title ||
+    na.en.text !== nb.en.text ||
+    na.ru.title !== nb.ru.title ||
+    na.ru.text !== nb.ru.text
+  );
+}
+
+function countPendingReviewTotal(cfg) {
+  let count = 0;
+  for (const m of cfg?.weeklyMessages || []) {
+    if (m?.reviewStatus === "pending_review") count += 1;
+  }
+  for (const m of cfg?.gollionMessages || []) {
+    if (m?.reviewStatus === "pending_review") count += 1;
+  }
+  if (cfg?.allianceHeart?.winReviewStatus === "pending_review") count += 1;
+  if (cfg?.allianceHeart?.emptyAlertReviewStatus === "pending_review") count += 1;
+  return count;
+}
+
 function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
   const full = hasFullAccess(currentUser);
   const primaryAdmin = isPrimaryAdmin(currentUser);
   const existingSections = existingConfig.sections || {};
   const incSections = incomingConfig.sections || {};
+  const nowIso = new Date().toISOString();
+  const editorName = currentUser.name || currentUser.username || "مشرف";
+  const pendingReviewItems = [];
 
   // Build nextSections preserving existing authorization and createdBy
   const nextSections = {};
@@ -113,6 +160,8 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
         ...newSec,
         id: key,
         createdBy: primaryAdmin ? "admin" : currentUser.id,
+        autoTranslate: newSec.autoTranslate !== false,
+        needsTranslation: newSec.autoTranslate !== false && Boolean(newSec.needsTranslation ?? true),
         translationApiKey: typeof newSec.translationApiKey === "string" ? newSec.translationApiKey : "",
         defaultThumbnail: primaryAdmin ? newSec.defaultThumbnail || "" : "",
         defaultImage: primaryAdmin ? newSec.defaultImage || "" : "",
@@ -127,11 +176,22 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
       continue;
     }
 
+    const secTitleChanged =
+      String(newSec.name || "") !== String(oldSec.name || "") ||
+      String(newSec.title || "") !== String(oldSec.title || "");
+    const secAuto = newSec.autoTranslate !== undefined ? newSec.autoTranslate !== false : oldSec.autoTranslate !== false;
+
     nextSections[key] = {
       ...oldSec,
       ...newSec,
       id: key,
       createdBy: oldSec.createdBy || "admin",
+      autoTranslate: secAuto,
+      needsTranslation: secAuto ? Boolean(newSec.needsTranslation || secTitleChanged) : false,
+      translations:
+        newSec.translations && typeof newSec.translations === "object"
+          ? newSec.translations
+          : oldSec.translations,
       translationApiKey:
         typeof newSec.translationApiKey === "string"
           ? newSec.translationApiKey
@@ -150,49 +210,169 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
     return canManageSection(currentUser, secObj, secId);
   };
 
-  // Protect messages in unauthorized sections & protect Admin default images for non-primary-admin
-  const protectMessageList = (oldList, newList) => {
+  // Protect messages in unauthorized sections, protect Admin default images, and route ALL text/title/translation edits to Pending Review
+  const protectMessageList = (oldList, newList, isGollion = false) => {
     const oldArr = Array.isArray(oldList) ? oldList : [];
     const newArr = Array.isArray(newList) ? newList : [];
     const oldById = new Map(oldArr.map((m) => [m.id, m]));
-
-    if (full && primaryAdmin) {
-      return newArr;
-    }
 
     const result = [];
     const seenIds = new Set();
 
     // Keep all old messages in sections this user CANNOT manage untouched
-    for (const oldMsg of oldArr) {
-      if (!canManageTargetSection(oldMsg.channel)) {
-        result.push(oldMsg);
-        seenIds.add(oldMsg.id);
+    if (!full) {
+      for (const oldMsg of oldArr) {
+        if (!canManageTargetSection(oldMsg.channel)) {
+          result.push(oldMsg);
+          seenIds.add(oldMsg.id);
+        }
       }
     }
 
-    // Accept changes/additions only for sections this user CAN manage
     for (const m of newArr) {
       if (!m || !m.id || seenIds.has(m.id)) continue;
       const prev = oldById.get(m.id);
-      const targetChannel = m.channel;
-      if (!canManageTargetSection(targetChannel)) {
-        continue;
-      }
-      if (prev && !canManageTargetSection(prev.channel)) {
-        continue;
+      const targetChannel = m.channel || (isGollion ? "gollion" : "");
+      if (!full) {
+        if (!canManageTargetSection(targetChannel)) continue;
+        if (prev && !canManageTargetSection(prev.channel)) continue;
       }
       seenIds.add(m.id);
-      if (!primaryAdmin) {
+
+      const safeDefaultImages = primaryAdmin
+        ? {
+            defaultThumbnail: m.defaultThumbnail ?? prev?.defaultThumbnail ?? "",
+            defaultImage: m.defaultImage ?? prev?.defaultImage ?? "",
+            defaultImagesConfirmed: Boolean(m.defaultImagesConfirmed)
+          }
+        : {
+            defaultThumbnail: prev?.defaultThumbnail || "",
+            defaultImage: prev?.defaultImage || "",
+            defaultImagesConfirmed: Boolean(prev?.defaultImagesConfirmed)
+          };
+
+      const mAutoTranslate =
+        m.autoTranslate !== undefined
+          ? m.autoTranslate !== false
+          : prev?.autoTranslate !== false;
+
+      if (!prev) {
+        const draftEdit = {
+          taskName: String(m.taskName || ""),
+          text: String(m.text || ""),
+          sourceLang: m.sourceLang || "ar",
+          autoTranslate: mAutoTranslate,
+          needsTranslation: mAutoTranslate && (Boolean(m.needsTranslation) || !hasCompleteTranslations(m)),
+          translations: normalizeTrShape(m.translations),
+          editedBy: currentUser.id,
+          editedByName: editorName,
+          editedAt: nowIso
+        };
+        pendingReviewItems.push({
+          itemType: isGollion ? "gollion" : "weekly",
+          messageId: m.id,
+          sectionId: targetChannel,
+          sectionName: nextSections[targetChannel]?.name || existingSections[targetChannel]?.name || targetChannel,
+          taskName: String(m.taskName || ""),
+          editedBy: currentUser.id,
+          editedByName: editorName,
+          editedAt: nowIso
+        });
         result.push({
           ...m,
-          defaultThumbnail: prev?.defaultThumbnail || "",
-          defaultImage: prev?.defaultImage || "",
-          defaultImagesConfirmed: Boolean(prev?.defaultImagesConfirmed)
+          ...safeDefaultImages,
+          autoTranslate: mAutoTranslate,
+          reviewStatus: "pending_review",
+          pendingInitialReview: true,
+          pendingEdit: draftEdit
         });
-      } else {
-        result.push(m);
+        continue;
       }
+
+      const incomingMatchesLive =
+        String(m.taskName || "") === String(prev.taskName || "") &&
+        String(m.text || "") === String(prev.text || "") &&
+        !didTrChange(m.translations, prev.translations);
+
+      const incomingMatchesPending =
+        prev.reviewStatus === "pending_review" &&
+        prev.pendingEdit &&
+        String(m.taskName || "") === String(prev.pendingEdit.taskName || "") &&
+        String(m.text || "") === String(prev.pendingEdit.text || "") &&
+        !didTrChange(m.translations, prev.pendingEdit.translations);
+
+      if (incomingMatchesLive || incomingMatchesPending) {
+        result.push({
+          ...m,
+          ...safeDefaultImages,
+          taskName: prev.taskName,
+          text: prev.text,
+          sourceLang: prev.sourceLang,
+          translations: prev.translations,
+          needsTranslation: Boolean(prev.needsTranslation),
+          autoTranslate: mAutoTranslate,
+          reviewStatus: prev.reviewStatus || "approved",
+          pendingInitialReview: Boolean(prev.pendingInitialReview),
+          pendingEdit: prev.pendingEdit || null,
+          reviewedBy: prev.reviewedBy || "",
+          reviewedByName: prev.reviewedByName || "",
+          reviewedAt: prev.reviewedAt || "",
+          reviewNote: prev.reviewNote || ""
+        });
+        continue;
+      }
+
+      // Text, title, or manual translations changed -> route to Pending Review while preserving approved live text!
+      const coreTextOrTitleChanged =
+        String(m.taskName || "") !== String(prev.taskName || "") ||
+        String(m.text || "") !== String(prev.text || "");
+      const draftTranslations =
+        coreTextOrTitleChanged && mAutoTranslate
+          ? normalizeTrShape(prev.pendingEdit?.translations || prev.translations)
+          : normalizeTrShape(m.translations);
+
+      const draftEdit = {
+        taskName: String(m.taskName || ""),
+        text: String(m.text || ""),
+        sourceLang: m.sourceLang || prev.sourceLang || "ar",
+        autoTranslate: mAutoTranslate,
+        needsTranslation:
+          mAutoTranslate &&
+          (coreTextOrTitleChanged || Boolean(m.needsTranslation) || !hasCompleteTranslations(m)),
+        translations: coreTextOrTitleChanged && mAutoTranslate ? normalizeTrShape(m.translations) : draftTranslations,
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      };
+
+      pendingReviewItems.push({
+        itemType: isGollion ? "gollion" : "weekly",
+        messageId: prev.id,
+        sectionId: targetChannel,
+        sectionName: nextSections[targetChannel]?.name || existingSections[targetChannel]?.name || targetChannel,
+        taskName: String(m.taskName || prev.taskName || ""),
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      });
+
+      result.push({
+        ...m,
+        ...safeDefaultImages,
+        taskName: prev.pendingInitialReview ? String(m.taskName || "") : prev.taskName,
+        text: prev.pendingInitialReview ? String(m.text || "") : prev.text,
+        sourceLang: prev.sourceLang,
+        translations: prev.translations,
+        needsTranslation: Boolean(prev.needsTranslation),
+        autoTranslate: mAutoTranslate,
+        reviewStatus: "pending_review",
+        pendingInitialReview: Boolean(prev.pendingInitialReview),
+        pendingEdit: draftEdit,
+        reviewedBy: prev.reviewedBy || "",
+        reviewedByName: prev.reviewedByName || "",
+        reviewedAt: prev.reviewedAt || "",
+        reviewNote: prev.reviewNote || ""
+      });
     }
 
     return result;
@@ -200,11 +380,28 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
 
   // Protect channels in unauthorized sections & support optional standalone channels (sectionId === "")
   const oldChannels = Array.isArray(existingConfig.channels) ? existingConfig.channels : [];
+  const oldChannelsById = new Map(oldChannels.map((c) => [c.id, c]));
   const newChannels = Array.isArray(incomingConfig.channels) ? incomingConfig.channels : [];
-  const normalizeCh = (ch, fallbackOwner) =>
-    !ch?.sectionId
-      ? { ...ch, sectionId: "", taskId: "", createdBy: ch.createdBy || fallbackOwner }
-      : { ...ch, createdBy: ch.createdBy || fallbackOwner };
+  const normalizeCh = (ch, fallbackOwner) => {
+    const prevCh = oldChannelsById.get(ch?.id);
+    const autoTr = ch?.autoTranslate !== undefined ? ch.autoTranslate !== false : prevCh?.autoTranslate !== false;
+    const chName = String(ch?.name || "");
+    const nameChanged = Boolean(prevCh) && chName.trim() !== String(prevCh.name || "").trim();
+    const trShape = normalizeTrShape(ch?.translations || (!nameChanged ? prevCh?.translations : null));
+    const needsTr =
+      autoTr &&
+      (Boolean(ch?.needsTranslation) || nameChanged || !hasCompleteTranslations({ translations: trShape }));
+    return {
+      ...ch,
+      sectionId: ch?.sectionId || "",
+      taskId: ch?.sectionId ? ch.taskId || "" : "",
+      createdBy: ch?.createdBy || prevCh?.createdBy || fallbackOwner,
+      autoTranslate: autoTr,
+      sourceLang: ch?.sourceLang || prevCh?.sourceLang || "ar",
+      translations: trShape,
+      needsTranslation: needsTr
+    };
+  };
 
   let nextChannels;
   if (full) {
@@ -227,8 +424,9 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
     ];
   }
 
-  // Protect allianceHeart & enforce winner re-add lock until pool empties
+  // Protect allianceHeart, enforce winner re-add lock until pool empties, and route template edits to review
   const siteAdmin = isSiteAdmin(currentUser);
+  const canReview = canReviewSections(currentUser);
   const oldHeart = existingConfig.allianceHeart || {};
   const newHeart = incomingConfig.allianceHeart || oldHeart;
   let nextHeart;
@@ -253,8 +451,115 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
     const nextCycleWinners =
       incomingResetByAdmin || lockedPool.length === 0 ? [] : oldCycleWinners;
 
+    const winAuto =
+      newHeart.winAutoTranslate !== undefined
+        ? newHeart.winAutoTranslate !== false
+        : oldHeart.winAutoTranslate !== false;
+    const winMatchesLive =
+      String(newHeart.winTemplate ?? oldHeart.winTemplate ?? "") === String(oldHeart.winTemplate || "") &&
+      !didTrChange(newHeart.translations, oldHeart.translations);
+    const winMatchesPending =
+      oldHeart.winReviewStatus === "pending_review" &&
+      oldHeart.winPendingEdit &&
+      String(newHeart.winTemplate || "") === String(oldHeart.winPendingEdit.text || "") &&
+      !didTrChange(newHeart.translations, oldHeart.winPendingEdit.translations);
+
+    let winFields = {
+      winTemplate: oldHeart.winTemplate,
+      sourceLang: oldHeart.sourceLang,
+      translations: oldHeart.translations,
+      needsTranslation: Boolean(oldHeart.needsTranslation),
+      winAutoTranslate: winAuto,
+      winReviewStatus: oldHeart.winReviewStatus || "approved",
+      winPendingEdit: oldHeart.winPendingEdit || null,
+      winReviewedByName: oldHeart.winReviewedByName || "",
+      winReviewedAt: oldHeart.winReviewedAt || "",
+      winReviewNote: oldHeart.winReviewNote || ""
+    };
+    if (!winMatchesLive && !winMatchesPending) {
+      winFields.winReviewStatus = "pending_review";
+      winFields.winPendingEdit = {
+        taskName: nextSections.heart?.title || nextSections.heart?.name || "❤️ قلب التحالف",
+        text: String(newHeart.winTemplate || ""),
+        sourceLang: newHeart.sourceLang || oldHeart.sourceLang || "ar",
+        autoTranslate: winAuto,
+        needsTranslation: winAuto,
+        translations: normalizeTrShape(newHeart.translations),
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      };
+      pendingReviewItems.push({
+        itemType: "heart_win",
+        messageId: "heart_win",
+        sectionId: "heart",
+        sectionName: nextSections.heart?.name || "قلب التحالف",
+        taskName: "رسالة إعلان الفائز — قلب التحالف",
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      });
+    }
+
+    const emptyAuto =
+      newHeart.emptyAlertAutoTranslate !== undefined
+        ? newHeart.emptyAlertAutoTranslate !== false
+        : oldHeart.emptyAlertAutoTranslate !== false;
+    const emptyMatchesLive =
+      String(newHeart.emptyAlertTitle ?? oldHeart.emptyAlertTitle ?? "") ===
+        String(oldHeart.emptyAlertTitle || "") &&
+      String(newHeart.emptyAlertTemplate ?? oldHeart.emptyAlertTemplate ?? "") ===
+        String(oldHeart.emptyAlertTemplate || "") &&
+      !didTrChange(newHeart.emptyAlertTranslations, oldHeart.emptyAlertTranslations);
+    const emptyMatchesPending =
+      oldHeart.emptyAlertReviewStatus === "pending_review" &&
+      oldHeart.emptyAlertPendingEdit &&
+      String(newHeart.emptyAlertTitle || "") === String(oldHeart.emptyAlertPendingEdit.taskName || "") &&
+      String(newHeart.emptyAlertTemplate || "") === String(oldHeart.emptyAlertPendingEdit.text || "") &&
+      !didTrChange(newHeart.emptyAlertTranslations, oldHeart.emptyAlertPendingEdit.translations);
+
+    let emptyFields = {
+      emptyAlertTitle: oldHeart.emptyAlertTitle,
+      emptyAlertTemplate: oldHeart.emptyAlertTemplate,
+      emptyAlertSourceLang: oldHeart.emptyAlertSourceLang,
+      emptyAlertTranslations: oldHeart.emptyAlertTranslations,
+      emptyAlertNeedsTranslation: Boolean(oldHeart.emptyAlertNeedsTranslation),
+      emptyAlertAutoTranslate: emptyAuto,
+      emptyAlertReviewStatus: oldHeart.emptyAlertReviewStatus || "approved",
+      emptyAlertPendingEdit: oldHeart.emptyAlertPendingEdit || null,
+      emptyAlertReviewedByName: oldHeart.emptyAlertReviewedByName || "",
+      emptyAlertReviewedAt: oldHeart.emptyAlertReviewedAt || "",
+      emptyAlertReviewNote: oldHeart.emptyAlertReviewNote || ""
+    };
+    if (!emptyMatchesLive && !emptyMatchesPending) {
+      emptyFields.emptyAlertReviewStatus = "pending_review";
+      emptyFields.emptyAlertPendingEdit = {
+        taskName: String(newHeart.emptyAlertTitle || oldHeart.emptyAlertTitle || ""),
+        text: String(newHeart.emptyAlertTemplate || ""),
+        sourceLang: newHeart.emptyAlertSourceLang || oldHeart.emptyAlertSourceLang || "ar",
+        autoTranslate: emptyAuto,
+        needsTranslation: emptyAuto,
+        translations: normalizeTrShape(newHeart.emptyAlertTranslations),
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      };
+      pendingReviewItems.push({
+        itemType: "heart_empty",
+        messageId: "heart_empty",
+        sectionId: "heart",
+        sectionName: nextSections.heart?.name || "قلب التحالف",
+        taskName: "رسالة تنبيه انتهاء أسماء القرعة",
+        editedBy: currentUser.id,
+        editedByName: editorName,
+        editedAt: nowIso
+      });
+    }
+
     nextHeart = {
       ...newHeart,
+      ...winFields,
+      ...emptyFields,
       pool: lockedPool,
       winners: siteAdmin || full ? newHeart.winners : oldHeart.winners || [],
       cycleWinners: nextCycleWinners,
@@ -271,30 +576,106 @@ function enforceMemberSectionRbac(existingConfig, incomingConfig, currentUser) {
   const canChangeAnchor =
     full || canManageTargetSection("gollion") || canManageTargetSection("heart");
 
+  const nextWeekly = protectMessageList(existingConfig.weeklyMessages, incomingConfig.weeklyMessages, false);
+  const nextGollion = protectMessageList(existingConfig.gollionMessages, incomingConfig.gollionMessages, true);
+
   return {
-    ...incomingConfig,
-    siteTranslationApiKey: siteAdmin
-      ? typeof incomingConfig.siteTranslationApiKey === "string"
-        ? incomingConfig.siteTranslationApiKey.trim()
-        : existingConfig.siteTranslationApiKey || ""
-      : existingConfig.siteTranslationApiKey || "",
-    gollionAnchorDate: canChangeAnchor
-      ? incomingConfig.gollionAnchorDate || existingConfig.gollionAnchorDate
-      : existingConfig.gollionAnchorDate,
-    sections: nextSections,
-    channels: nextChannels,
-    weeklyMessages: protectMessageList(existingConfig.weeklyMessages, incomingConfig.weeklyMessages),
-    gollionMessages: protectMessageList(existingConfig.gollionMessages, incomingConfig.gollionMessages),
-    allianceHeart: nextHeart,
-    auditLog: existingConfig.auditLog || [],
-    siteSnapshot: existingConfig.siteSnapshot || null
+    config: {
+      ...incomingConfig,
+      siteTranslationApiKey: siteAdmin
+        ? typeof incomingConfig.siteTranslationApiKey === "string"
+          ? incomingConfig.siteTranslationApiKey.trim()
+          : existingConfig.siteTranslationApiKey || ""
+        : existingConfig.siteTranslationApiKey || "",
+      reviewAlertChannelId:
+        siteAdmin || canReview
+          ? typeof incomingConfig.reviewAlertChannelId === "string"
+            ? incomingConfig.reviewAlertChannelId.trim()
+            : existingConfig.reviewAlertChannelId || ""
+          : existingConfig.reviewAlertChannelId || "",
+      reviewAlerts: existingConfig.reviewAlerts || [],
+      gollionAnchorDate: canChangeAnchor
+        ? incomingConfig.gollionAnchorDate || existingConfig.gollionAnchorDate
+        : existingConfig.gollionAnchorDate,
+      sections: nextSections,
+      channels: nextChannels,
+      weeklyMessages: nextWeekly,
+      gollionMessages: nextGollion,
+      allianceHeart: nextHeart,
+      auditLog: existingConfig.auditLog || [],
+      siteSnapshot: existingConfig.siteSnapshot || null
+    },
+    pendingReviewItems
   };
 }
 
 async function ensureMessagesTranslatedAndScheduled(config) {
   const now = new Date();
-  const deadlineMs = Date.now() + 2500;
-  let remainingTranslations = 2;
+  const deadlineMs = Date.now() + 2800;
+  let remainingTranslations = 4;
+
+  // Auto-translate sections whose autoTranslate is enabled and marked needsTranslation
+  const nextSections = { ...(config.sections || {}) };
+  for (const [secId, sec] of Object.entries(nextSections)) {
+    if (!sec) continue;
+    if (sec.autoTranslate === false) {
+      nextSections[secId] = { ...sec, needsTranslation: false };
+      continue;
+    }
+    if (sec.needsTranslation && remainingTranslations > 0 && Date.now() < deadlineMs) {
+      remainingTranslations -= 1;
+      try {
+        const apiKey = resolveTranslationApiKey(config, secId);
+        const tr = await translateTitleAndText({
+          title: sec.title || sec.name,
+          text: sec.name || sec.title,
+          sourceLang: sec.sourceLang,
+          apiKey
+        });
+        nextSections[secId] = {
+          ...sec,
+          sourceLang: tr.sourceLang,
+          translations: tr.translations,
+          needsTranslation: false
+        };
+      } catch {
+        remainingTranslations = 0;
+      }
+    }
+  }
+
+  // Auto-translate channel names whose autoTranslate is enabled and marked needsTranslation
+  const nextChannels = [];
+  for (const ch of config.channels || []) {
+    if (!ch) continue;
+    if (ch.autoTranslate === false) {
+      nextChannels.push({ ...ch, needsTranslation: false });
+      continue;
+    }
+    if (ch.needsTranslation && ch.name && remainingTranslations > 0 && Date.now() < deadlineMs) {
+      remainingTranslations -= 1;
+      try {
+        const apiKey = resolveTranslationApiKey(config, ch.sectionId || "");
+        const tr = await translateTitleAndText({
+          title: ch.name,
+          text: ch.name,
+          sourceLang: ch.sourceLang,
+          apiKey
+        });
+        nextChannels.push({
+          ...ch,
+          sourceLang: tr.sourceLang,
+          translations: tr.translations,
+          needsTranslation: false
+        });
+      } catch {
+        remainingTranslations = 0;
+        nextChannels.push(ch);
+      }
+    } else {
+      nextChannels.push(ch);
+    }
+  }
 
   const normalizeItem = (msg, isGollion) => {
     const item = { ...msg };
@@ -311,33 +692,65 @@ async function ensureMessagesTranslatedAndScheduled(config) {
     for (const msg of list || []) {
       const item = normalizeItem(msg, isGollion);
       const complete = hasCompleteTranslations(item);
-      const shouldTranslateNow =
-        Boolean(item.needsTranslation) &&
-        remainingTranslations > 0 &&
-        Date.now() < deadlineMs;
-
-      if (shouldTranslateNow) {
-        remainingTranslations -= 1;
-        try {
-          const apiKey = resolveTranslationApiKey(config, item.channel);
-          const tr = await translateTitleAndText({
-            title: item.taskName,
-            text: item.text,
-            sourceLang: item.sourceLang,
-            apiKey
-          });
-          item.sourceLang = tr.sourceLang;
-          item.translations = tr.translations;
-          if (hasCompleteTranslations(item)) {
-            delete item.needsTranslation;
-          }
-        } catch {
-          // Stop further external translation attempts on this save request if rate-limited/unreachable
-          remainingTranslations = 0;
-        }
-      } else if (complete) {
+      if (item.autoTranslate === false) {
         delete item.needsTranslation;
+      } else {
+        const shouldTranslateNow =
+          Boolean(item.needsTranslation) &&
+          remainingTranslations > 0 &&
+          Date.now() < deadlineMs;
+
+        if (shouldTranslateNow) {
+          remainingTranslations -= 1;
+          try {
+            const apiKey = resolveTranslationApiKey(config, item.channel);
+            const tr = await translateTitleAndText({
+              title: item.taskName,
+              text: item.text,
+              sourceLang: item.sourceLang,
+              apiKey
+            });
+            item.sourceLang = tr.sourceLang;
+            item.translations = tr.translations;
+            if (hasCompleteTranslations(item)) {
+              delete item.needsTranslation;
+            }
+          } catch {
+            remainingTranslations = 0;
+          }
+        } else if (complete) {
+          delete item.needsTranslation;
+        }
       }
+
+      // Also translate pendingEdit draft when autoTranslate !== false so reviewer sees all 3 languages
+      if (item.pendingEdit && item.pendingEdit.autoTranslate !== false) {
+        const pendingNeed =
+          Boolean(item.pendingEdit.needsTranslation) || !hasCompleteTranslations(item.pendingEdit);
+        if (pendingNeed && remainingTranslations > 0 && Date.now() < deadlineMs) {
+          remainingTranslations -= 1;
+          try {
+            const apiKey = resolveTranslationApiKey(config, item.channel);
+            const tr = await translateTitleAndText({
+              title: item.pendingEdit.taskName,
+              text: item.pendingEdit.text,
+              sourceLang: item.pendingEdit.sourceLang,
+              apiKey
+            });
+            item.pendingEdit = {
+              ...item.pendingEdit,
+              sourceLang: tr.sourceLang,
+              translations: tr.translations,
+              needsTranslation: false
+            };
+          } catch {
+            remainingTranslations = 0;
+          }
+        } else if (hasCompleteTranslations(item.pendingEdit)) {
+          item.pendingEdit = { ...item.pendingEdit, needsTranslation: false };
+        }
+      }
+
       out.push(item);
     }
     return out;
@@ -347,10 +760,10 @@ async function ensureMessagesTranslatedAndScheduled(config) {
   const gollionMessages = await processList(config.gollionMessages, true);
 
   let nextHeart = config.allianceHeart;
-  if (nextHeart && (nextHeart.needsTranslation || nextHeart.emptyAlertNeedsTranslation) && Date.now() < deadlineMs) {
+  if (nextHeart && Date.now() < deadlineMs) {
     const heartApiKey = resolveTranslationApiKey(config, "heart");
-    const heartTitle = config.sections?.heart?.title || config.sections?.heart?.name || "❤️ قلب التحالف";
-    if (nextHeart.needsTranslation && nextHeart.winTemplate) {
+    const heartTitle = nextSections?.heart?.title || nextSections?.heart?.name || "❤️ قلب التحالف";
+    if (nextHeart.winAutoTranslate !== false && nextHeart.needsTranslation && nextHeart.winTemplate) {
       try {
         const tr = await translateTitleAndText({
           title: heartTitle,
@@ -365,10 +778,43 @@ async function ensureMessagesTranslatedAndScheduled(config) {
           needsTranslation: false
         };
       } catch {
-        // ignore rate limit and retry on next save/draw
+        // ignore rate limit
       }
     }
-    if (nextHeart.emptyAlertNeedsTranslation && nextHeart.emptyAlertTemplate && Date.now() < deadlineMs) {
+    if (
+      nextHeart.winPendingEdit &&
+      nextHeart.winPendingEdit.autoTranslate !== false &&
+      nextHeart.winPendingEdit.needsTranslation &&
+      nextHeart.winPendingEdit.text &&
+      Date.now() < deadlineMs
+    ) {
+      try {
+        const trP = await translateTitleAndText({
+          title: nextHeart.winPendingEdit.taskName || heartTitle,
+          text: nextHeart.winPendingEdit.text,
+          sourceLang: nextHeart.winPendingEdit.sourceLang,
+          apiKey: heartApiKey
+        });
+        nextHeart = {
+          ...nextHeart,
+          winPendingEdit: {
+            ...nextHeart.winPendingEdit,
+            sourceLang: trP.sourceLang,
+            translations: trP.translations,
+            needsTranslation: false
+          }
+        };
+      } catch {
+        // ignore
+      }
+    }
+
+    if (
+      nextHeart.emptyAlertAutoTranslate !== false &&
+      nextHeart.emptyAlertNeedsTranslation &&
+      nextHeart.emptyAlertTemplate &&
+      Date.now() < deadlineMs
+    ) {
       try {
         const trAlert = await translateTitleAndText({
           title: nextHeart.emptyAlertTitle || "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»",
@@ -383,12 +829,81 @@ async function ensureMessagesTranslatedAndScheduled(config) {
           emptyAlertNeedsTranslation: false
         };
       } catch {
-        // ignore rate limit and retry on next save/draw
+        // ignore rate limit
+      }
+    }
+    if (
+      nextHeart.emptyAlertPendingEdit &&
+      nextHeart.emptyAlertPendingEdit.autoTranslate !== false &&
+      nextHeart.emptyAlertPendingEdit.needsTranslation &&
+      nextHeart.emptyAlertPendingEdit.text &&
+      Date.now() < deadlineMs
+    ) {
+      try {
+        const trAP = await translateTitleAndText({
+          title: nextHeart.emptyAlertPendingEdit.taskName || "⚠️ تنبيه انتهاء أسماء قرعة «قلب التحالف»",
+          text: nextHeart.emptyAlertPendingEdit.text,
+          sourceLang: nextHeart.emptyAlertPendingEdit.sourceLang,
+          apiKey: heartApiKey
+        });
+        nextHeart = {
+          ...nextHeart,
+          emptyAlertPendingEdit: {
+            ...nextHeart.emptyAlertPendingEdit,
+            sourceLang: trAP.sourceLang,
+            translations: trAP.translations,
+            needsTranslation: false
+          }
+        };
+      } catch {
+        // ignore
       }
     }
   }
 
-  return { ...config, weeklyMessages, gollionMessages, allianceHeart: nextHeart };
+  return { ...config, sections: nextSections, channels: nextChannels, weeklyMessages, gollionMessages, allianceHeart: nextHeart };
+}
+
+let reviewDispatchInFlight = false;
+async function maybeDispatchPendingReviewAlert(config) {
+  if (reviewDispatchInFlight) return config;
+  const now = new Date();
+  const verdict = evaluateReviewAlertDispatch(config, now);
+  if (verdict.shouldResetState) {
+    return saveConfig({
+      ...config,
+      reviewDispatchState: {
+        firstPendingEventAt: null,
+        lastPendingEventAt: null,
+        lastDiscordAlertAt: null
+      }
+    });
+  }
+  if (!verdict.due) return config;
+
+  reviewDispatchInFlight = true;
+  try {
+    const resAlert = await sendReviewRequiredDiscordAlert(config, {
+      pendingItems: verdict.pendingItems,
+      reason: verdict.reason
+    });
+    if (resAlert?.ok) {
+      const prevState = config.reviewDispatchState || {};
+      return await saveConfig({
+        ...config,
+        reviewDispatchState: {
+          firstPendingEventAt: prevState.firstPendingEventAt || now.toISOString(),
+          lastPendingEventAt: prevState.lastPendingEventAt || now.toISOString(),
+          lastDiscordAlertAt: now.toISOString()
+        }
+      });
+    }
+  } catch {
+    // Non-fatal if optional review Discord webhook fails
+  } finally {
+    reviewDispatchInFlight = false;
+  }
+  return config;
 }
 
 export default async function handler(req, res) {
@@ -405,6 +920,19 @@ export default async function handler(req, res) {
         }
         return sendJson(res, 401, { ok: false, error: "يرجى تسجيل الدخول للوصول إلى لوحة التحكم." });
       }
+      const activeConfig = await maybeDispatchPendingReviewAlert(config);
+      if (String(req.url || "").includes("reviewSummary=1")) {
+        const canReview = canReviewSections(auth.user);
+        const alerts = canReview && Array.isArray(activeConfig.reviewAlerts) ? activeConfig.reviewAlerts : [];
+        const unreadAlerts = alerts.filter((a) => a && a.status === "unread");
+        return sendJson(res, 200, {
+          ok: true,
+          canReview,
+          pendingReviewCount: canReview ? countPendingReviewTotal(activeConfig) : 0,
+          unreadAlertsCount: unreadAlerts.length,
+          latestAlerts: unreadAlerts.slice(0, 8)
+        });
+      }
       const token = signSessionToken(
         { sid: auth.payload.sid, uid: auth.user.id, username: auth.user.username, role: auth.user.role },
         30 * 24 * 60 * 60 * 1000
@@ -417,7 +945,7 @@ export default async function handler(req, res) {
         storageMode,
         cronPing,
         cronSecretEnabled,
-        config: sanitizeConfigForClient(config, auth.user)
+        config: sanitizeConfigForClient(activeConfig, auth.user)
       });
     }
 
@@ -592,8 +1120,15 @@ export default async function handler(req, res) {
       const sourceLang = body?.sourceLang;
       const sectionId = String(body?.sectionId || "");
       const apiKey = resolveTranslationApiKey(config, sectionId);
-      const result = await translateTitleAndText({ title, text, sourceLang, apiKey });
-      return sendJson(res, 200, { ok: true, ...result });
+      try {
+        const result = await translateTitleAndText({ title, text, sourceLang, apiKey });
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch {
+        return sendJson(res, 200, {
+          ok: false,
+          error: "تعذر الوصول إلى خدمة الترجمة التلقائية حالياً؛ يمكنك إضافة مفتاح Gemini أو تعديل النصوص يدوياً."
+        });
+      }
     }
 
     if (action === "update_credentials" || action === "update_profile") {
@@ -1026,7 +1561,9 @@ export default async function handler(req, res) {
         }
       }
 
-      incoming = enforceMemberSectionRbac(config, incoming, currentUser);
+      const rbacOutcome = enforceMemberSectionRbac(config, incoming, currentUser);
+      incoming = rbacOutcome.config;
+      const pendingReviewItems = rbacOutcome.pendingReviewItems || [];
 
       // Cascade delete any messages, channels, and user section assignments for approved deleted sections
       let nextUsers = [...(config.users || [])];
@@ -1059,30 +1596,466 @@ export default async function handler(req, res) {
         );
       }
 
+      let nextReviewAlerts = Array.isArray(config.reviewAlerts) ? [...config.reviewAlerts] : [];
+      if (pendingReviewItems.length > 0) {
+        const newAlerts = pendingReviewItems.map((item, idx) => ({
+          id: `rva_${Date.now()}_${idx}`,
+          itemType: item.itemType,
+          messageId: item.messageId,
+          sectionId: item.sectionId,
+          sectionName: item.sectionName,
+          taskName: item.taskName,
+          editedBy: item.editedBy,
+          editedByName: item.editedByName,
+          editedAt: item.editedAt,
+          status: "unread"
+        }));
+        const replacedKeys = new Set(newAlerts.map((a) => `${a.itemType}:${a.messageId}`));
+        nextReviewAlerts = [
+          ...newAlerts,
+          ...nextReviewAlerts.filter((a) => !(a.status === "unread" && replacedKeys.has(`${a.itemType}:${a.messageId}`)))
+        ].slice(0, 100);
+      }
+
       const candidate = mergeWithDefaults({
         ...config,
         ...incoming,
         auth: config.auth,
         users: nextUsers,
+        reviewAlerts: nextReviewAlerts,
         sentLog: config.sentLog
       });
 
       const hydrated = await ensureMessagesTranslatedAndScheduled(candidate);
+      const remainingPendingAfterSave = collectPendingReviewItems(hydrated);
+      const prevDispatchState = config.reviewDispatchState || {};
+      const dispatchNowIso = new Date().toISOString();
+      let nextReviewDispatchState;
+      if (pendingReviewItems.length > 0) {
+        nextReviewDispatchState = {
+          firstPendingEventAt: prevDispatchState.firstPendingEventAt || dispatchNowIso,
+          lastPendingEventAt: dispatchNowIso,
+          lastDiscordAlertAt: prevDispatchState.lastDiscordAlertAt || null
+        };
+      } else if (remainingPendingAfterSave.length === 0) {
+        nextReviewDispatchState = {
+          firstPendingEventAt: null,
+          lastPendingEventAt: null,
+          lastDiscordAlertAt: null
+        };
+      } else {
+        nextReviewDispatchState = {
+          firstPendingEventAt: prevDispatchState.firstPendingEventAt || dispatchNowIso,
+          lastPendingEventAt: prevDispatchState.lastPendingEventAt || dispatchNowIso,
+          lastDiscordAlertAt: prevDispatchState.lastDiscordAlertAt || null
+        };
+      }
+
       const changeSummary = summarizeConfigChanges(config, hydrated);
       const saved = await saveConfig({
         ...hydrated,
+        reviewDispatchState: nextReviewDispatchState,
         auditLog: appendAuditLogEntry(config.auditLog, {
           actor: currentUser,
           action: "save_config",
-          details: changeSummary
+          details:
+            pendingReviewItems.length > 0
+              ? `${changeSummary} (إرسال ${pendingReviewItems.length} تعديل للمراجعة)`
+              : changeSummary
         }),
         siteSnapshot: config.siteSnapshot || null
       });
+
       const refreshedCurrent = saved.users.find((u) => u.id === currentUser.id) || currentUser;
       return sendJson(res, 200, {
         ok: true,
+        reviewSubmittedCount: pendingReviewItems.length,
         storageMode,
         config: sanitizeConfigForClient(saved, refreshedCurrent)
+      });
+    }
+
+    if (action === "sections_hub_save_section") {
+      const sectionId = String(body?.sectionId || "").trim();
+      const oldSec = config.sections?.[sectionId];
+      if (!sectionId || !oldSec) {
+        return sendJson(res, 404, { ok: false, error: "القسم غير موجود." });
+      }
+      if (!isSiteAdm && !hasFull && !canReviewSections(currentUser) && !canManageSection(currentUser, oldSec, sectionId)) {
+        return sendJson(res, 403, { ok: false, error: "ليس لديك صلاحية تعديل أسماء هذا القسم." });
+      }
+
+      const nextName = String(body?.name ?? oldSec.name ?? "").trim();
+      const nextTitle = String(body?.title ?? oldSec.title ?? nextName).trim();
+      if (!nextName || !nextTitle) {
+        return sendJson(res, 400, { ok: false, error: "يرجى إدخال اسم القسم وعنوانه." });
+      }
+
+      const autoTranslate = body?.autoTranslate !== undefined ? Boolean(body.autoTranslate) : oldSec.autoTranslate !== false;
+      let nextSourceLang = ["ar", "en", "ru"].includes(body?.sourceLang) ? body.sourceLang : oldSec.sourceLang || "ar";
+      let nextTranslations = normalizeTrShape(body?.translations || oldSec.translations);
+
+      if (autoTranslate && (body?.translateNow || !nextTranslations.en?.title || !nextTranslations.ru?.title || !nextTranslations.ar?.title || nextName !== oldSec.name || nextTitle !== oldSec.title)) {
+        try {
+          const apiKey = resolveTranslationApiKey(config, sectionId);
+          const tr = await translateTitleAndText({
+            title: nextTitle,
+            text: nextName,
+            sourceLang: nextSourceLang,
+            apiKey
+          });
+          nextSourceLang = tr.sourceLang;
+          nextTranslations = tr.translations;
+        } catch {
+          // preserve current translations cleanly on rate limit
+        }
+      }
+
+      // Strictly text-only update: NEVER touch color, icon, enabled, or images
+      const updatedSection = {
+        ...oldSec,
+        name: nextName,
+        title: nextTitle,
+        autoTranslate,
+        sourceLang: nextSourceLang,
+        needsTranslation: false,
+        translations: nextTranslations
+      };
+
+      const saved = await saveConfig({
+        ...config,
+        sections: {
+          ...(config.sections || {}),
+          [sectionId]: updatedSection
+        },
+        auditLog: appendAuditLogEntry(config.auditLog, {
+          actor: currentUser,
+          action: "sections_hub_save_section",
+          details: `تعديل أسماء وترجمات القسم «${nextName}» من إدارة الأقسام (${autoTranslate ? "تلقائي" : "يدوي"})`
+        })
+      });
+
+      return sendJson(res, 200, {
+        ok: true,
+        storageMode,
+        config: sanitizeConfigForClient(saved, currentUser)
+      });
+    }
+
+    if (action === "review_message") {
+      if (!canReviewSections(currentUser)) {
+        return sendJson(res, 403, {
+          ok: false,
+          error: "صلاحية اعتماد ومراجعة الرسائل مخصصة لمسؤول إدارة الأقسام أو المدير فقط."
+        });
+      }
+      const itemType = String(body?.itemType || "");
+      const itemId = String(body?.itemId || "");
+      const decision = String(body?.decision || "approve");
+      const reviewNote = String(body?.reviewNote || "").trim();
+      const nowIso = new Date().toISOString();
+      const reviewerName = currentUser.name || currentUser.username || "مسؤول المراجعة";
+
+      const resolveDraftPayload = async (fallbackObj, sectionId) => {
+        const draftTaskName = String(body?.taskName ?? fallbackObj?.taskName ?? "").trim();
+        const draftText = String(body?.text ?? fallbackObj?.text ?? "").trim();
+        const autoTr =
+          body?.autoTranslate !== undefined
+            ? Boolean(body.autoTranslate)
+            : fallbackObj?.autoTranslate !== false;
+        let srcLang = ["ar", "en", "ru"].includes(body?.sourceLang)
+          ? body.sourceLang
+          : fallbackObj?.sourceLang || "ar";
+        let tr = normalizeTrShape(body?.translations || fallbackObj?.translations);
+
+        if (autoTr && (decision === "translate_only" || !hasCompleteTranslations({ translations: tr }))) {
+          try {
+            const apiKey = resolveTranslationApiKey(config, sectionId);
+            const resTr = await translateTitleAndText({
+              title: draftTaskName,
+              text: draftText,
+              sourceLang: srcLang,
+              apiKey
+            });
+            srcLang = resTr.sourceLang;
+            tr = resTr.translations;
+          } catch {
+            // keep provided translations
+          }
+        }
+        return { taskName: draftTaskName, text: draftText, autoTranslate: autoTr, sourceLang: srcLang, translations: tr };
+      };
+
+      const markAlertResolved = (alerts) =>
+        (Array.isArray(alerts) ? alerts : []).map((a) =>
+          a && a.messageId === itemId && (!itemType || a.itemType === itemType)
+            ? { ...a, status: "resolved", resolvedAt: nowIso, resolvedByName: reviewerName }
+            : a
+        );
+
+      if (itemType === "weekly" || itemType === "gollion") {
+        const listKey = itemType === "gollion" ? "gollionMessages" : "weeklyMessages";
+        const list = Array.isArray(config[listKey]) ? config[listKey] : [];
+        const target = list.find((m) => m && m.id === itemId);
+        if (!target) {
+          return sendJson(res, 404, { ok: false, error: "الرسالة غير موجودة." });
+        }
+        const sourceDraft = target.pendingEdit || target;
+
+        if (decision === "translate_only") {
+          const resolved = await resolveDraftPayload(sourceDraft, target.channel);
+          const nextList = list.map((m) => {
+            if (m.id !== itemId) return m;
+            if (m.pendingEdit) {
+              return {
+                ...m,
+                pendingEdit: {
+                  ...m.pendingEdit,
+                  taskName: resolved.taskName,
+                  text: resolved.text,
+                  sourceLang: resolved.sourceLang,
+                  autoTranslate: resolved.autoTranslate,
+                  translations: resolved.translations,
+                  needsTranslation: false
+                }
+              };
+            }
+            return {
+              ...m,
+              taskName: resolved.taskName,
+              text: resolved.text,
+              sourceLang: resolved.sourceLang,
+              autoTranslate: resolved.autoTranslate,
+              translations: resolved.translations,
+              needsTranslation: false
+            };
+          });
+          const saved = await saveConfig({ ...config, [listKey]: nextList });
+          return sendJson(res, 200, {
+            ok: true,
+            storageMode,
+            config: sanitizeConfigForClient(saved, currentUser)
+          });
+        }
+
+        let nextList;
+        let auditDesc = "";
+        if (decision === "reject") {
+          nextList = list.map((m) =>
+            m.id === itemId
+              ? {
+                  ...m,
+                  reviewStatus: "rejected",
+                  pendingEdit: null,
+                  reviewedBy: currentUser.id,
+                  reviewedByName: reviewerName,
+                  reviewedAt: nowIso,
+                  reviewNote
+                }
+              : m
+          );
+          auditDesc = `رفض تعديل الرسالة «${target.taskName}»${reviewNote ? ` — السبب: ${reviewNote}` : ""}`;
+        } else {
+          const resolved = await resolveDraftPayload(sourceDraft, target.channel);
+          nextList = list.map((m) =>
+            m.id === itemId
+              ? {
+                  ...m,
+                  taskName: resolved.taskName || m.taskName,
+                  text: resolved.text || m.text,
+                  sourceLang: resolved.sourceLang,
+                  autoTranslate: resolved.autoTranslate,
+                  translations: resolved.translations,
+                  needsTranslation: false,
+                  pendingInitialReview: false,
+                  pendingEdit: null,
+                  reviewStatus: "reviewed",
+                  reviewedBy: currentUser.id,
+                  reviewedByName: reviewerName,
+                  reviewedAt: nowIso,
+                  reviewNote
+                }
+              : m
+          );
+          auditDesc = `اعتماد ومراجعة الرسالة «${resolved.taskName || target.taskName}» (تمت المراجعة)`;
+        }
+
+        const nextCfgBeforeSave = {
+          ...config,
+          [listKey]: nextList,
+          reviewAlerts: markAlertResolved(config.reviewAlerts),
+          auditLog: appendAuditLogEntry(config.auditLog, {
+            actor: currentUser,
+            action: decision === "reject" ? "reject_message_review" : "approve_message_review",
+            details: auditDesc
+          })
+        };
+        if (collectPendingReviewItems(nextCfgBeforeSave).length === 0) {
+          nextCfgBeforeSave.reviewDispatchState = {
+            firstPendingEventAt: null,
+            lastPendingEventAt: null,
+            lastDiscordAlertAt: null
+          };
+        }
+        const saved = await saveConfig(nextCfgBeforeSave);
+        return sendJson(res, 200, {
+          ok: true,
+          storageMode,
+          config: sanitizeConfigForClient(saved, currentUser)
+        });
+      }
+
+      if (itemType === "heart_win" || itemType === "heart_empty") {
+        const heart = config.allianceHeart || {};
+        const isWin = itemType === "heart_win";
+        const sourceDraft = isWin
+          ? heart.winPendingEdit || {
+              taskName: config.sections?.heart?.title || "❤️ قلب التحالف",
+              text: heart.winTemplate,
+              sourceLang: heart.sourceLang,
+              autoTranslate: heart.winAutoTranslate !== false,
+              translations: heart.translations
+            }
+          : heart.emptyAlertPendingEdit || {
+              taskName: heart.emptyAlertTitle,
+              text: heart.emptyAlertTemplate,
+              sourceLang: heart.emptyAlertSourceLang,
+              autoTranslate: heart.emptyAlertAutoTranslate !== false,
+              translations: heart.emptyAlertTranslations
+            };
+
+        if (decision === "translate_only") {
+          const resolved = await resolveDraftPayload(sourceDraft, "heart");
+          const nextHeart = { ...heart };
+          if (isWin) {
+            if (heart.winPendingEdit) {
+              nextHeart.winPendingEdit = {
+                ...heart.winPendingEdit,
+                ...resolved,
+                needsTranslation: false
+              };
+            } else {
+              nextHeart.winTemplate = resolved.text;
+              nextHeart.sourceLang = resolved.sourceLang;
+              nextHeart.winAutoTranslate = resolved.autoTranslate;
+              nextHeart.translations = resolved.translations;
+            }
+          } else if (heart.emptyAlertPendingEdit) {
+            nextHeart.emptyAlertPendingEdit = {
+              ...heart.emptyAlertPendingEdit,
+              ...resolved,
+              needsTranslation: false
+            };
+          } else {
+            nextHeart.emptyAlertTitle = resolved.taskName;
+            nextHeart.emptyAlertTemplate = resolved.text;
+            nextHeart.emptyAlertSourceLang = resolved.sourceLang;
+            nextHeart.emptyAlertAutoTranslate = resolved.autoTranslate;
+            nextHeart.emptyAlertTranslations = resolved.translations;
+          }
+          const saved = await saveConfig({ ...config, allianceHeart: nextHeart });
+          return sendJson(res, 200, {
+            ok: true,
+            storageMode,
+            config: sanitizeConfigForClient(saved, currentUser)
+          });
+        }
+
+        const nextHeart = { ...heart };
+        let auditDesc = "";
+        if (decision === "reject") {
+          if (isWin) {
+            nextHeart.winReviewStatus = "rejected";
+            nextHeart.winPendingEdit = null;
+            nextHeart.winReviewedByName = reviewerName;
+            nextHeart.winReviewedAt = nowIso;
+            nextHeart.winReviewNote = reviewNote;
+            auditDesc = "رفض تعديل رسالة فائز قلب التحالف";
+          } else {
+            nextHeart.emptyAlertReviewStatus = "rejected";
+            nextHeart.emptyAlertPendingEdit = null;
+            nextHeart.emptyAlertReviewedByName = reviewerName;
+            nextHeart.emptyAlertReviewedAt = nowIso;
+            nextHeart.emptyAlertReviewNote = reviewNote;
+            auditDesc = "رفض تعديل رسالة تنبيه انتهاء أسماء قلب التحالف";
+          }
+        } else {
+          const resolved = await resolveDraftPayload(sourceDraft, "heart");
+          if (isWin) {
+            nextHeart.winTemplate = resolved.text || heart.winTemplate;
+            nextHeart.sourceLang = resolved.sourceLang;
+            nextHeart.winAutoTranslate = resolved.autoTranslate;
+            nextHeart.translations = resolved.translations;
+            nextHeart.needsTranslation = false;
+            nextHeart.winPendingEdit = null;
+            nextHeart.winReviewStatus = "reviewed";
+            nextHeart.winReviewedByName = reviewerName;
+            nextHeart.winReviewedAt = nowIso;
+            nextHeart.winReviewNote = reviewNote;
+            auditDesc = "اعتماد ومراجعة رسالة فائز قلب التحالف";
+          } else {
+            nextHeart.emptyAlertTitle = resolved.taskName || heart.emptyAlertTitle;
+            nextHeart.emptyAlertTemplate = resolved.text || heart.emptyAlertTemplate;
+            nextHeart.emptyAlertSourceLang = resolved.sourceLang;
+            nextHeart.emptyAlertAutoTranslate = resolved.autoTranslate;
+            nextHeart.emptyAlertTranslations = resolved.translations;
+            nextHeart.emptyAlertNeedsTranslation = false;
+            nextHeart.emptyAlertPendingEdit = null;
+            nextHeart.emptyAlertReviewStatus = "reviewed";
+            nextHeart.emptyAlertReviewedByName = reviewerName;
+            nextHeart.emptyAlertReviewedAt = nowIso;
+            nextHeart.emptyAlertReviewNote = reviewNote;
+            auditDesc = "اعتماد ومراجعة رسالة تنبيه انتهاء أسماء قلب التحالف";
+          }
+        }
+
+        const nextCfgBeforeSave = {
+          ...config,
+          allianceHeart: nextHeart,
+          reviewAlerts: markAlertResolved(config.reviewAlerts),
+          auditLog: appendAuditLogEntry(config.auditLog, {
+            actor: currentUser,
+            action: decision === "reject" ? "reject_message_review" : "approve_message_review",
+            details: auditDesc
+          })
+        };
+        if (collectPendingReviewItems(nextCfgBeforeSave).length === 0) {
+          nextCfgBeforeSave.reviewDispatchState = {
+            firstPendingEventAt: null,
+            lastPendingEventAt: null,
+            lastDiscordAlertAt: null
+          };
+        }
+        const saved = await saveConfig(nextCfgBeforeSave);
+        return sendJson(res, 200, {
+          ok: true,
+          storageMode,
+          config: sanitizeConfigForClient(saved, currentUser)
+        });
+      }
+
+      return sendJson(res, 400, { ok: false, error: "نوع الرسالة غير صالح للمراجعة." });
+    }
+
+    if (action === "dismiss_review_alerts") {
+      if (!canReviewSections(currentUser)) {
+        return sendJson(res, 403, { ok: false, error: "غير مصرح." });
+      }
+      const alertId = String(body?.alertId || "").trim();
+      const nowIso = new Date().toISOString();
+      const reviewerName = currentUser.name || currentUser.username || "";
+      const nextAlerts = (Array.isArray(config.reviewAlerts) ? config.reviewAlerts : []).map((a) => {
+        if (!a) return a;
+        if (!alertId || a.id === alertId) {
+          return { ...a, status: "resolved", resolvedAt: a.resolvedAt || nowIso, resolvedByName: a.resolvedByName || reviewerName };
+        }
+        return a;
+      });
+      const saved = await saveConfig({ ...config, reviewAlerts: nextAlerts });
+      return sendJson(res, 200, {
+        ok: true,
+        storageMode,
+        config: sanitizeConfigForClient(saved, currentUser)
       });
     }
 
@@ -1230,8 +2203,14 @@ export default async function handler(req, res) {
       } = body || {};
 
       if (webhookUrl) {
+        const secTr = sectionId ? resolveSectionTranslations(config.sections?.[sectionId]) : null;
         const formattedBody = translations
-          ? formatTrilingualDiscordBody({ title: messageTitle || title, text, translations })
+          ? formatTrilingualDiscordBody({
+              title: messageTitle || title,
+              text,
+              translations,
+              sectionTranslations: secTr
+            })
           : text || "تم إرسال هذه الرسالة التجريبية بنجاح من لوحة إدارة تنبيهات Valhalla.";
 
         const resDiscord = await sendDiscordEmbed({
@@ -1241,7 +2220,7 @@ export default async function handler(req, res) {
           color: color ?? 0x5865F2,
           thumbnail: thumbnail || defaultThumbnail || "",
           image: image || defaultImage || "",
-          footerText: footerText || "اختبار قناة Discord"
+          footerText: footerText || (sectionId ? buildSectionDiscordFooter(config, sectionId) : "valhalla")
         });
         return sendJson(res, resDiscord.ok ? 200 : 400, {
           ok: resDiscord.ok,
@@ -1373,7 +2352,7 @@ export default async function handler(req, res) {
           color: heartSection.color ?? 0xFF4D6D,
           thumbnail: effectiveImgs.thumbnail,
           image: effectiveImgs.image,
-          footerText: "قرعة قلب التحالف"
+          footerText: buildSectionDiscordFooter(config, "heart")
         });
         sentToDiscordOk = dispatchRes.ok;
         if (!dispatchRes.ok) {
