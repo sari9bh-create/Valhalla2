@@ -215,6 +215,7 @@ export default function App() {
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [drawingHeart, setDrawingHeart] = useState(false);
+  const [testingEmptyAlert, setTestingEmptyAlert] = useState(false);
   const [runningCron, setRunningCron] = useState(false);
   const [lastCronResult, setLastCronResult] = useState<CronResponse | null>(null);
   const [cronPing, setCronPing] = useState<CronPingStatus | null>(null);
@@ -468,18 +469,30 @@ export default function App() {
   };
 
   const flushPendingSave = async () => {
-    if (autoSaveTimerRef.current) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = null;
-      if (configRef.current) {
-        await persistConfig(configRef.current, {
-          silentSuccess: true,
-          preserveDirtyMessages: true
-        });
+    while (
+      autoSaveTimerRef.current ||
+      activeSavePromiseRef.current ||
+      queuedSaveRef.current
+    ) {
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        if (configRef.current && !isSavingRef.current) {
+          await persistConfig(configRef.current, {
+            silentSuccess: true,
+            preserveDirtyMessages: true
+          });
+        } else if (configRef.current && isSavingRef.current) {
+          queuedSaveRef.current = {
+            silentSuccess: true,
+            preserveDirtyMessages: true
+          };
+        }
       }
-    }
-    while (activeSavePromiseRef.current) {
-      await activeSavePromiseRef.current;
+      if (activeSavePromiseRef.current) {
+        await activeSavePromiseRef.current;
+      }
+      await Promise.resolve();
     }
   };
 
@@ -725,7 +738,12 @@ export default function App() {
   };
 
   const handleUpdateHeart = (patch: Partial<AllianceHeartConfig>) => {
-    const isInstant = patch.winTemplate === undefined && patch.translations === undefined;
+    const isInstant =
+      patch.winTemplate === undefined &&
+      patch.translations === undefined &&
+      patch.emptyAlertTitle === undefined &&
+      patch.emptyAlertTemplate === undefined &&
+      patch.emptyAlertTranslations === undefined;
     updateConfigLocal(
       (prev) => ({
         ...prev,
@@ -790,8 +808,11 @@ export default function App() {
     if (!token || !config) return;
     setTestingChannelId(ch.id);
     try {
-      const sec = config.sections[ch.sectionId];
+      const sec = ch.sectionId ? config.sections[ch.sectionId] : undefined;
       const imgs = sec ? resolveEffectiveCardImagesClient(sec) : { thumbnail: "", image: "" };
+      const sectionDesc = sec
+        ? `تم ربط هذه القناة بنجاح بحدث: ${sec.name}`
+        : `قناة مستقلة جاهزة لاستقبال التنبيهات الإدارية المباشرة (بدون قسم مرتبط).`;
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
@@ -800,7 +821,7 @@ export default function App() {
           action: "test_send",
           webhookUrl: ch.webhook,
           title: sec?.title || ch.name,
-          text: `✅ اختبار اتصال قناة «${ch.name}»\nتم ربط هذه القناة بنجاح بحدث: ${sec?.name || ch.sectionId}`,
+          text: `✅ اختبار اتصال قناة «${ch.name}»\n${sectionDesc}`,
           color: sec?.color ?? 0x5865f2,
           thumbnail: imgs.thumbnail,
           image: imgs.image,
@@ -820,11 +841,38 @@ export default function App() {
     }
   };
 
+  const handleTestHeartEmptyAlert = async () => {
+    if (!token || !config) return;
+    setTestingEmptyAlert(true);
+    try {
+      await flushPendingSave();
+      const res = await fetch("/api/config", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders(),
+        body: JSON.stringify({ action: "test_heart_empty_alert" })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showToast("error", data.error || "تعذر إرسال تنبيه انتهاء الأسماء.");
+        return;
+      }
+      showToast(
+        "success",
+        `تم إرسال تنبيه انتهاء أسماء قلب التحالف مباشرة إلى قناة «${data.channelName || ""}».`
+      );
+    } catch {
+      showToast("error", "تعذر الاتصال بالخادم لاختبار تنبيه انتهاء الأسماء.");
+    } finally {
+      setTestingEmptyAlert(false);
+    }
+  };
+
   const handleManualHeartDraw = async (sendToDiscord: boolean) => {
     if (!token || !config) return;
     setDrawingHeart(true);
     try {
-      await persistConfig(config, { silentSuccess: true, preserveDirtyMessages: true });
+      await flushPendingSave();
       const res = await fetch("/api/config", {
         method: "POST",
         credentials: "include",
@@ -838,17 +886,22 @@ export default function App() {
       }
       setConfig(data.config);
       setSavedConfig(data.config);
+      const emptySuffix = data.emptyAlertSent
+        ? " · تم إرسال تنبيه انتهاء الأسماء للقناة المحددة"
+        : data.emptyAlertError
+        ? ` · تنبيه الانتهاء: ${data.emptyAlertError}`
+        : "";
       if (sendToDiscord && data.discordError) {
         showToast(
           "error",
-          `تم اختيار الفائز (${data.winner.name}) وحذفه من القائمة، لكن تعذر الإرسال لـ Discord: ${data.discordError}`
+          `تم سحب الفائز (${data.winner.name}) ونقله لقائمة الفائزين، لكن تعذر الإرسال لـ Discord: ${data.discordError}`
         );
       } else {
         showToast(
           "success",
           sendToDiscord
-            ? `🎉 تم سحب الفائز «${data.winner.name}» وإرساله إلى Discord.`
-            : `🎉 تم سحب الفائز «${data.winner.name}» وحذفه من القائمة.`
+            ? `🎉 تم سحب الفائز «${data.winner.name}» وترحيله للفائزين وإرساله إلى Discord.${emptySuffix}`
+            : `🎉 تم سحب الفائز «${data.winner.name}» ونقله من قائمة القرعة إلى قائمة الفائزين.`
         );
       }
     } catch {
@@ -1563,8 +1616,10 @@ export default function App() {
                   onTranslate={handleTranslate}
                   onManualDraw={handleManualHeartDraw}
                   onTestSend={handleTestSend}
+                  onTestEmptyAlert={handleTestHeartEmptyAlert}
                   drawing={drawingHeart}
                   testingSend={testingSendId === "section-top"}
+                  testingEmptyAlert={testingEmptyAlert}
                 />
               ) : activeSection ? (
                 <MessagesSectionView

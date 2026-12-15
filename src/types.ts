@@ -161,6 +161,7 @@ export interface ChannelConfig {
   sectionId: string;
   taskId: string;
   enabled: boolean;
+  createdBy?: string;
 }
 
 export interface WinnerRecord {
@@ -180,6 +181,7 @@ export interface AllianceHeartConfig {
   emptyAlertChannelId: string;
   pool: string[];
   winners: WinnerRecord[];
+  cycleWinners?: string[];
   lastDrawCycle: number | null;
   emptyCycleStartedAt: string | null;
   lastEmptyAlertAt: string | null;
@@ -189,7 +191,14 @@ export interface AllianceHeartConfig {
   defaultImage?: string;
   defaultImagesConfirmed?: boolean;
   winTemplate: string;
+  sourceLang?: "ar" | "en" | "ru";
+  needsTranslation?: boolean;
   translations?: TrilingualTranslations;
+  emptyAlertTitle?: string;
+  emptyAlertTemplate?: string;
+  emptyAlertSourceLang?: "ar" | "en" | "ru";
+  emptyAlertNeedsTranslation?: boolean;
+  emptyAlertTranslations?: TrilingualTranslations;
 }
 
 export interface BaseScheduledMessage {

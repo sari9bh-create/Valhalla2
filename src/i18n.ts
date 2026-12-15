@@ -350,7 +350,22 @@ const DICT = {
     searchAuditPlaceholder: "ابحث باسم العضو أو الإجراء...",
     accountTabInvite: "إنشاء / دعوة عضو جديد",
     accountTabEditProfile: "تعديل بياناتي",
-    accountTabTranslationKey: "مفتاح الترجمة"
+    accountTabTranslationKey: "مفتاح الترجمة",
+    heartWinTemplateLabel: "رسالة إعلان الفائز (تُترجم لـ 3 لغات — استخدم {name} لاسم العضو)",
+    heartEmptyAlertTitleLabel: "عنوان تنبيه انتهاء الأسماء (للأدمن فقط)",
+    heartEmptyAlertMsgLabel: "رسالة تنبيه انتهاء أسماء القرعة (تُرسل للقناة المحددة فقط)",
+    heartEmptyChannelLabel: "قناة إرسال تنبيه انتهاء الأسماء (اختيار الأدمن)",
+    heartEmptyChannelNone: "— غير محددة (لن يُرسل لأي قناة) —",
+    heartEmptyChannelAdminOnlyNote: "يختارها الأدمن فقط · تُرسل مباشرة للقناة المحددة ولا تُبث لقنوات القسم",
+    heartTestEmptyAlertBtn: "اختبار إرسال تنبيه الانتهاء",
+    heartPoolEmptyNotice: "انتهت جميع الأسماء من قائمة القرعة (0 متبقية) · يمكنك الآن إضافة أسماء جديدة لبدء دورة جديدة.",
+    heartLockedNamesLabel: "أسماء تم سحبها بهذه الدورة (ممنوع إعادتها حتى تنتهي القائمة كاملة):",
+    heartBlockedReaddMsg: "لا يمكن إعادة إضافة الفائز قبل انتهاء جميع الأسماء من جدول القرعة:",
+    noSectionStandalone: "بدون قسم (قناة مستقلة / تنبيه إداري)",
+    noSectionBadge: "قناة مستقلة",
+    targetSectionOptionalLabel: "الفعالية / القسم المخصص (اختياري)",
+    standaloneChannelNotice: "قناة مستقلة: لن تستقبل رسائل الأقسام تلقائياً، ويمكن اختيارها لتنبيهات الإدارة أو الاختبار.",
+    heartDrawCountNote: "عند السحب يُحذف الاسم من القرعة ويُرحّل لقائمة الفائزين تلقائياً"
   },
   en: {
     appName: "Valhalla Alerts Hub",
@@ -641,7 +656,22 @@ const DICT = {
     searchAuditPlaceholder: "Search by member or action...",
     accountTabInvite: "Create / Invite Member",
     accountTabEditProfile: "Edit My Profile",
-    accountTabTranslationKey: "Translation Key"
+    accountTabTranslationKey: "Translation Key",
+    heartWinTemplateLabel: "Winner Announcement Message (auto-translated — use {name})",
+    heartEmptyAlertTitleLabel: "Empty Pool Alert Title",
+    heartEmptyAlertMsgLabel: "Empty Pool Alert Message (sent ONLY to selected channel)",
+    heartEmptyChannelLabel: "Empty Pool Alert Channel (Admin Only)",
+    heartEmptyChannelNone: "— None selected (do not send) —",
+    heartEmptyChannelAdminOnlyNote: "Admin-only selection · sent directly to that channel, never broadcast to Heart section channels",
+    heartTestEmptyAlertBtn: "Test Empty Pool Alert",
+    heartPoolEmptyNotice: "All names in the pool have finished (0 remaining) · you can now add names for a new round.",
+    heartLockedNamesLabel: "Drawn this round (locked until pool empties completely):",
+    heartBlockedReaddMsg: "Cannot re-add previous winner(s) until all remaining pool names finish:",
+    noSectionStandalone: "No Section (Standalone / Admin Alert Channel)",
+    noSectionBadge: "Standalone Channel",
+    targetSectionOptionalLabel: "Target Event / Section (Optional)",
+    standaloneChannelNotice: "Standalone channel: excluded from automatic section broadcasts; selectable for Admin alerts.",
+    heartDrawCountNote: "Drawing removes the member from pool and transfers them to the Winners list"
   },
   ru: {
     appName: "Панель оповещений Valhalla",
@@ -932,7 +962,22 @@ const DICT = {
     searchAuditPlaceholder: "Поиск по имени или действию...",
     accountTabInvite: "Создать / пригласить",
     accountTabEditProfile: "Мои данные",
-    accountTabTranslationKey: "Ключ перевода"
+    accountTabTranslationKey: "Ключ перевода",
+    heartWinTemplateLabel: "Сообщение о победителе (автоперевод — используйте {name})",
+    heartEmptyAlertTitleLabel: "Заголовок оповещения о пустом списке",
+    heartEmptyAlertMsgLabel: "Текст оповещения о пустом списке (только в выбранный канал)",
+    heartEmptyChannelLabel: "Канал оповещения о пустом списке (Админ)",
+    heartEmptyChannelNone: "— Не выбран (не отправлять) —",
+    heartEmptyChannelAdminOnlyNote: "Выбирает только Админ · отправляется напрямую в этот канал, без рассылки по разделу",
+    heartTestEmptyAlertBtn: "Тест оповещения о пустом списке",
+    heartPoolEmptyNotice: "Все имена в списке закончились (0 осталось) · теперь можно добавить имена снова.",
+    heartLockedNamesLabel: "Выбранные в этом раунде (заблокированы до конца списка):",
+    heartBlockedReaddMsg: "Нельзя повторно добавить победителя, пока не закончатся все имена:",
+    noSectionStandalone: "Без раздела (Отдельный / Админ-канал)",
+    noSectionBadge: "Отдельный канал",
+    targetSectionOptionalLabel: "Раздел / Событие (опционально)",
+    standaloneChannelNotice: "Отдельный канал: не получает рассылки разделов автоматически.",
+    heartDrawCountNote: "При выборе имя удаляется из списка и переносится к победителям"
   }
 } as const;
 
