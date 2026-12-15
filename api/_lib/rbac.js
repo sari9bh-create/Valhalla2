@@ -2,7 +2,8 @@ export const DEFAULT_USER_PERMISSIONS = {
   fullAccess: false,
   canInviteUsers: false,
   canManageSupervisors: false,
-  canRunCheck: false
+  canRunCheck: false,
+  canManageSectionsReview: false
 };
 
 export const DEFAULT_BADGE_DISPLAY = {
@@ -31,7 +32,8 @@ export function normalizePermissions(rawPermissions, role = "member") {
       fullAccess: true,
       canInviteUsers: true,
       canManageSupervisors: true,
-      canRunCheck: true
+      canRunCheck: true,
+      canManageSectionsReview: true
     };
   }
   const p = rawPermissions && typeof rawPermissions === "object" ? rawPermissions : {};
@@ -39,7 +41,8 @@ export function normalizePermissions(rawPermissions, role = "member") {
     fullAccess: Boolean(p.fullAccess),
     canInviteUsers: Boolean(p.canInviteUsers),
     canManageSupervisors: Boolean(p.canManageSupervisors),
-    canRunCheck: Boolean(p.canRunCheck)
+    canRunCheck: Boolean(p.canRunCheck),
+    canManageSectionsReview: Boolean(p.canManageSectionsReview)
   };
 }
 
@@ -108,6 +111,12 @@ export function canRunCheck(user) {
     canManageSupervisors(user) ||
     normalizeAssignedSections(user.assignedSections).length > 0;
   return isSupervisorUser && Boolean(user.permissions?.canRunCheck);
+}
+
+export function canReviewSections(user) {
+  if (!user || user.enabled === false) return false;
+  if (hasFullAccess(user)) return true;
+  return Boolean(user.permissions?.canManageSectionsReview);
 }
 
 export function canViewMembersDirectory(user) {
@@ -264,7 +273,7 @@ export function normalizeMemberRank(rawRank, role = "member", permissions = null
   const perms = normalizePermissions(permissions, "member");
   const secCount = normalizeAssignedSections(assignedSections).length;
   if (perms.fullAccess) return "crown";
-  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) return "star";
+  if (perms.canManageSupervisors || perms.canInviteUsers || perms.canManageSectionsReview || secCount >= 3) return "star";
   if (secCount >= 1) return "flower";
   return "award";
 }
@@ -310,6 +319,7 @@ export function getMemberPrivilegeMeta(user) {
   let score = secCount * 10;
   if (perms.fullAccess) score += 200;
   if (perms.canManageSupervisors) score += 80;
+  if (perms.canManageSectionsReview) score += 60;
   if (perms.canInviteUsers) score += 40;
   if (perms.canRunCheck) score += 20;
 
@@ -317,7 +327,7 @@ export function getMemberPrivilegeMeta(user) {
     const colorHex = customColor || "#A855F7";
     return { score, tier: "full_admin", colorHex, titleColorHex: customTitleColor || colorHex, rank };
   }
-  if (perms.canManageSupervisors || perms.canInviteUsers || secCount >= 3) {
+  if (perms.canManageSupervisors || perms.canInviteUsers || perms.canManageSectionsReview || secCount >= 3) {
     const colorHex = customColor || "#10B981";
     return { score, tier: "senior_supervisor", colorHex, titleColorHex: customTitleColor || colorHex, rank };
   }
